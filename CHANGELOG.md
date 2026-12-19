@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **SSVC Fields** - CISA's SSVC decision points from the CVE List V5 ADP container are indexed as `ssvcExploitation` (none, poc, active), `ssvcAutomatable` (yes, no) and `ssvcTechnicalImpact` (partial, total), with `ssvcRole`, `ssvcVersion` and `ssvcTimestamp`. CISA's decision is preferred when a CNA also publishes one. The dashboard gains three SSVC panels and `cvelk search` shows the exploitation status. Re-run `cvelk sync` (or `cvelk sync-v5`) to fill the fields on existing documents, and `cvelk setup` to import the new panels.
+- **Mapping Updates for Existing Indexes** - Syncs add fields introduced since an index was created to its mapping, so new fields get their intended types instead of dynamic `text` mappings.
+
 ### Changed
 - **Elastic Stack 9.5.5** - Updated Elasticsearch and Kibana development and production deployments.
 - **Python 3.14 Image** - The Docker image now runs on Python 3.14, and CI tests Python 3.11 through 3.14.

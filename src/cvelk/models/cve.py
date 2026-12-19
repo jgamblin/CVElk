@@ -190,6 +190,76 @@ class Weakness(BaseModel):
         return f"CWE-{value}"
 
 
+# Role CISA uses for the SSVC decisions it publishes in its ADP container
+CISA_SSVC_ROLE = "CISA Coordinator"
+
+# SSVC decision point names as they appear in CVE records, and the model fields
+_SSVC_DECISION_POINTS = {
+    "exploitation": "exploitation",
+    "automatable": "automatable",
+    "technical impact": "technical_impact",
+}
+
+
+class SSVC(BaseModel):
+    """SSVC (Stakeholder-Specific Vulnerability Categorization) decision points.
+
+    CISA publishes these for most new CVEs in its ADP container:
+    Exploitation (none, poc, active), Automatable (yes, no) and
+    Technical Impact (partial, total).
+    """
+
+    exploitation: str | None = Field(default=None, description="none, poc or active")
+    automatable: str | None = Field(default=None, description="yes or no")
+    technical_impact: str | None = Field(default=None, description="partial or total")
+    role: str = Field(default="", description="Who made the decision, e.g. CISA Coordinator")
+    version: str = Field(default="", description="SSVC version")
+    timestamp: datetime | None = Field(default=None, description="When the decision was made")
+
+    def to_es_fields(self) -> dict[str, Any]:
+        """Elasticsearch document fields for these decision points (all None when empty)."""
+        return {
+            "ssvcExploitation": self.exploitation,
+            "ssvcAutomatable": self.automatable,
+            "ssvcTechnicalImpact": self.technical_impact,
+            "ssvcRole": self.role or None,
+            "ssvcVersion": self.version or None,
+            "ssvcTimestamp": self.timestamp.isoformat() if self.timestamp else None,
+        }
+
+    @classmethod
+    def from_v5_content(cls, content: dict[str, Any]) -> "SSVC | None":
+        """Parse the ``content`` of an ``ssvc`` metric from a CVE V5 record.
+
+        Returns:
+            The decision points, or None if the content has none.
+        """
+        values: dict[str, str] = {}
+        for option in content.get("options") or []:
+            if not isinstance(option, dict):
+                continue
+            for name, value in option.items():
+                field = _SSVC_DECISION_POINTS.get(str(name).strip().lower())
+                if field and isinstance(value, str) and value.strip():
+                    values[field] = value.strip().lower()
+        if not values:
+            return None
+
+        timestamp = None
+        if raw_timestamp := content.get("timestamp"):
+            try:
+                timestamp = datetime.fromisoformat(str(raw_timestamp).replace("Z", "+00:00"))
+            except ValueError:
+                timestamp = None
+
+        return cls(
+            **values,
+            role=str(content.get("role") or ""),
+            version=str(content.get("version") or ""),
+            timestamp=timestamp,
+        )
+
+
 class Reference(BaseModel):
     """CVE reference link."""
 
@@ -224,6 +294,9 @@ class CVE(BaseModel):
 
     # References
     references: list[Reference] = Field(default_factory=list, description="Reference links")
+
+    # SSVC decision points (CVE V5 records only)
+    ssvc: SSVC | None = Field(default=None, description="SSVC decision points")
 
     # EPSS enrichment (populated separately)
     epss_score: float | None = Field(
@@ -481,7 +554,24 @@ class CVE(BaseModel):
             cvss_v4=cvss_v4,
             weaknesses=weaknesses,
             references=references,
+            ssvc=cls._extract_ssvc_from_v5([*adp_list, cna]),
         )
+
+    @staticmethod
+    def _extract_ssvc_from_v5(containers: list[dict[str, Any]]) -> "SSVC | None":
+        """Extract SSVC decision points, preferring CISA's over any other provider's."""
+        decisions: list[SSVC] = []
+        for container in containers:
+            for metric in container.get("metrics", []):
+                other = metric.get("other") or {}
+                if str(other.get("type", "")).lower() != "ssvc":
+                    continue
+                if ssvc := SSVC.from_v5_content(other.get("content") or {}):
+                    decisions.append(ssvc)
+        for ssvc in decisions:
+            if ssvc.role == CISA_SSVC_ROLE:
+                return ssvc
+        return decisions[0] if decisions else None
 
     @staticmethod
     def _extract_cvss_v3_from_v5(container: dict[str, Any]) -> "CVSSMetrics | None":
@@ -588,6 +678,7 @@ class CVE(BaseModel):
             "kevDateAdded": self.kev_date_added.isoformat() if self.kev_date_added else None,
             "kevDueDate": self.kev_due_date.isoformat() if self.kev_due_date else None,
             "kevRansomwareUse": self.kev_ransomware_use,
+            **(self.ssvc or SSVC()).to_es_fields(),
         }
 
         # Add CVSS v3 fields if present

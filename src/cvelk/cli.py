@@ -623,6 +623,7 @@ def search(
     table.add_column("Severity", style="red")
     table.add_column("EPSS", style="magenta")
     table.add_column("KEV", style="green")
+    table.add_column("Exploitation", style="red")
     table.add_column("Description", max_width=50)
 
     for cve in results:
@@ -632,6 +633,7 @@ def search(
             cve.get("baseSeverity") or "N/A",
             f"{cve.get('epssScore', 0):.2f}%" if cve.get("epssScore") else "N/A",
             "✓" if cve.get("isKev") else "",
+            cve.get("ssvcExploitation") or "",
             cve.get("description", "")[:100] + "...",
         )
 
