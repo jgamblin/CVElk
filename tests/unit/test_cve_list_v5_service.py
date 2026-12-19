@@ -53,13 +53,14 @@ def repo_service(mock_settings, tmp_path: Path) -> CVEListV5Service:
     """A V5 service over a real git repo with a checkpoint and one later commit.
 
     After the checkpoint, CVE-2024-0001 is modified, CVE-2024-0002 is deleted,
-    and CVE-2024-0003 and CVE-2023-0009 are added.
+    and CVE-2024-0003 and CVE-2023-0009 are added. CVE-2022-0100 is unchanged.
     """
     repo = tmp_path / "cvelistV5"
     repo.mkdir()
     _git(repo, "init", "-q")
     first = _write_record(repo, "CVE-2024-0001")
     deleted = _write_record(repo, "CVE-2024-0002")
+    _write_record(repo, "CVE-2022-0100")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "initial")
 
@@ -105,3 +106,91 @@ def test_no_checkpoint_means_full_scan(mock_settings, tmp_path: Path) -> None:
 
     assert service._changed_cve_files() is None
     assert service.removed_cve_ids() == []
+
+
+def test_cve_file_path(mock_settings, tmp_path: Path) -> None:
+    """Record paths follow the repository's year and thousands layout."""
+    mock_settings.cve_list_v5.local_path = tmp_path
+    service = CVEListV5Service(mock_settings)
+
+    assert service.cve_file_path("CVE-1999-0999") == (
+        tmp_path / "cves" / "1999" / "0xxx" / "CVE-1999-0999.json"
+    )
+    assert service.cve_file_path("cve-2024-12345") == (
+        tmp_path / "cves" / "2024" / "12xxx" / "CVE-2024-12345.json"
+    )
+    assert service.cve_file_path("CVE-2024") is None
+    assert service.cve_file_path("GHSA-2024-0001") is None
+
+
+def test_changed_files_include_extra_ids(repo_service: CVEListV5Service) -> None:
+    """Extra IDs (CVEs whose NVD record changed) are added once, if they exist."""
+    names = [
+        path.name
+        for path in repo_service.iter_cve_files(
+            changed_only=True,
+            also_ids=["CVE-2022-0100", "CVE-2024-0001", "CVE-2021-0404"],
+        )
+    ]
+
+    assert names == [
+        "CVE-2023-0009.json",
+        "CVE-2024-0001.json",
+        "CVE-2024-0003.json",
+        "CVE-2022-0100.json",
+    ]
+
+
+def test_extra_ids_honor_years_filter(repo_service: CVEListV5Service) -> None:
+    """Extra IDs outside the years filter are skipped."""
+    repo_service.years_filter = [2024]
+
+    names = [
+        path.name
+        for path in repo_service.iter_cve_files(changed_only=True, also_ids=["CVE-2022-0100"])
+    ]
+
+    assert names == ["CVE-2024-0001.json", "CVE-2024-0003.json"]
+
+
+def test_shallow_update_keeps_checkpoint_diffable(mock_settings, tmp_path: Path) -> None:
+    """Updating a shallow clone fetches only the newest commit, and the diff still works."""
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q")
+
+    def upstream_commit(cve_id: str) -> None:
+        _write_record(upstream, cve_id)
+        _git(upstream, "add", "-A")
+        _git(upstream, "commit", "-q", "-m", cve_id)
+
+    upstream_commit("CVE-2024-0001")
+    mock_settings.data_dir = tmp_path / "data"
+    mock_settings.cve_list_v5.local_path = tmp_path / "clone"
+    mock_settings.cve_list_v5.repo_url = upstream.as_uri()
+    mock_settings.cve_list_v5.use_shallow_clone = True
+    service = CVEListV5Service(mock_settings)
+    assert service.clone_or_update() is True
+
+    # Checkpoint on an updated commit, which only the pin refers to after two more updates
+    upstream_commit("CVE-2024-0002")
+    assert service.clone_or_update() is True
+    assert service.save_sync_commit() is True
+    for cve_id in ("CVE-2024-0003", "CVE-2024-0004"):
+        upstream_commit(cve_id)
+        assert service.clone_or_update() is True
+
+    # Expire everything unreferenced, as an eventual automatic gc would
+    _git(service.repo_path, "reflog", "expire", "--expire=now", "--all")
+    _git(service.repo_path, "gc", "-q", "--prune=now")
+
+    names = [path.name for path in service.iter_cve_files(changed_only=True)]
+    assert names == ["CVE-2024-0003.json", "CVE-2024-0004.json"]
+    commits = subprocess.run(
+        ["git", "rev-list", "--count", "HEAD"],
+        cwd=service.repo_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert commits.stdout.strip() == "1"

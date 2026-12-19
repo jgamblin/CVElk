@@ -160,6 +160,14 @@ def _optional_enum(enum_cls: type[_E], value: str | None) -> _E | None:
     return enum_cls(value) if value else None
 
 
+def _prefer_primary(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Pick NVD's own (Primary) metric entry, falling back to the first CNA (Secondary) one."""
+    for entry in entries:
+        if entry.get("type") == "Primary":
+            return entry
+    return entries[0] if entries else None
+
+
 def _parse_severity(value: str | None) -> Severity:
     """Parse a CVSS severity, falling back to NONE for missing or unknown values."""
     severity = str(value or "NONE").upper()
@@ -373,7 +381,7 @@ class CVE(BaseModel):
     @staticmethod
     def _extract_cvss_v2(metrics: dict[str, Any]) -> "CVSSMetrics | None":
         """Extract CVSS v2 metrics from NVD data."""
-        for v2_data in metrics.get("cvssMetricV2", []):
+        if v2_data := _prefer_primary(metrics.get("cvssMetricV2", [])):
             cvss_data = v2_data.get("cvssData", {})
             base_score = cvss_data.get("baseScore", 0.0)
             # Map v2 severity based on score
@@ -398,14 +406,14 @@ class CVE(BaseModel):
     def _extract_cvss_v3(metrics: dict[str, Any]) -> "CVSSMetrics | None":
         """Extract CVSS v3.x metrics from NVD data."""
         v3_list = metrics.get("cvssMetricV31", []) + metrics.get("cvssMetricV30", [])
-        for v3_data in v3_list:
+        if v3_data := _prefer_primary(v3_list):
             return CVSSMetrics.from_nvd_v3(v3_data)
         return None
 
     @staticmethod
     def _extract_cvss_v4(metrics: dict[str, Any]) -> "CVSSMetrics | None":
         """Extract CVSS v4.0 metrics from NVD data."""
-        for v4_data in metrics.get("cvssMetricV40", []):
+        if v4_data := _prefer_primary(metrics.get("cvssMetricV40", [])):
             return CVSSMetrics.from_v4_data(v4_data.get("cvssData", {}))
         return None
 
@@ -413,7 +421,9 @@ class CVE(BaseModel):
     def _extract_weaknesses(cve_data: dict[str, Any]) -> list["Weakness"]:
         """Extract CWE weaknesses from CVE data."""
         weaknesses: list[Weakness] = []
-        for weakness in cve_data.get("weaknesses", []):
+        # NVD's own (Primary) assessment first, so it becomes the CVE's primary CWE
+        entries = sorted(cve_data.get("weaknesses", []), key=lambda w: w.get("type") != "Primary")
+        for weakness in entries:
             for desc in weakness.get("description", []):
                 if desc.get("lang") == "en" and desc.get("value"):
                     weaknesses.append(Weakness(cwe_id=desc["value"], description=""))

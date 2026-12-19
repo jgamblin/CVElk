@@ -6,8 +6,9 @@ pagination, and retry logic.
 API Documentation: https://nvd.nist.gov/developers/vulnerabilities
 """
 
-from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -17,10 +18,43 @@ from cvelk.config import Settings
 from cvelk.models.cve import CVE
 from cvelk.utils.http_client import (
     RateLimiter,
+    RetryableHTTPError,
     create_http_client,
     create_retry_decorator,
     handle_response,
 )
+
+# The API rejects lastModStartDate/lastModEndDate ranges longer than 120 days.
+MAX_DATE_RANGE = timedelta(days=120)
+
+# Shortest and longest wait between retries, in seconds. NVD asks clients to
+# wait at least 6 seconds between requests.
+RETRY_MIN_WAIT = 6
+RETRY_MAX_WAIT = 120
+
+
+@dataclass
+class NVDPage:
+    """One page of NVD API results."""
+
+    cves: list[CVE]
+    next_index: int
+    total_results: int
+
+
+def date_windows(
+    start: datetime,
+    end: datetime,
+    max_span: timedelta = MAX_DATE_RANGE,
+) -> list[tuple[datetime, datetime]]:
+    """Split a date range into consecutive windows no longer than ``max_span``."""
+    windows: list[tuple[datetime, datetime]] = []
+    window_start = start
+    while window_start < end:
+        window_end = min(window_start + max_span, end)
+        windows.append((window_start, window_end))
+        window_start = window_end
+    return windows
 
 
 class NVDService:
@@ -29,8 +63,8 @@ class NVDService:
     Handles CVE data fetching with:
     - Automatic pagination
     - Rate limiting (5 req/30s without API key, 50 req/30s with)
-    - Retry logic with exponential backoff
-    - Incremental updates using last modified dates
+    - Retry logic with exponential backoff, including NVD's 403 rate-limit responses
+    - Incremental updates using last modified dates, split into 120-day windows
     """
 
     def __init__(self, settings: Settings):
@@ -56,7 +90,74 @@ class NVDService:
         if settings.nvd.api_key:
             self.headers["apiKey"] = settings.nvd.api_key.get_secret_value()
 
-        self._retry = create_retry_decorator()
+        self._fetch_page: Callable[[httpx.AsyncClient, dict[str, Any]], Awaitable[dict[str, Any]]]
+        self._fetch_page = create_retry_decorator(
+            max_attempts=settings.nvd.max_retries,
+            min_wait=RETRY_MIN_WAIT,
+            max_wait=RETRY_MAX_WAIT,
+        )(self._request_page)
+
+    async def fetch_pages(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        cve_id: str | None = None,
+        keyword: str | None = None,
+        results_per_page: int | None = None,
+        start_index: int = 0,
+    ) -> AsyncGenerator[NVDPage, None]:
+        """Fetch pages of CVEs from the NVD API.
+
+        Args:
+            start_date: Filter CVEs modified after this date.
+            end_date: Filter CVEs modified before this date.
+            cve_id: Fetch a specific CVE by ID.
+            keyword: Search CVEs by keyword in description.
+            results_per_page: Number of results per API page.
+            start_index: Result index to start from, for resuming a fetch.
+
+        Yields:
+            Pages of parsed CVEs, with the index the next page starts at.
+        """
+        params = self._build_params(
+            start_date=start_date,
+            end_date=end_date,
+            cve_id=cve_id,
+            keyword=keyword,
+            results_per_page=results_per_page,
+        )
+
+        next_index = start_index
+        total_results = None
+
+        async with create_http_client(timeout=self.settings.nvd.timeout) as client:
+            while True:
+                params["startIndex"] = next_index
+                data = await self._fetch_page(client, params)
+
+                if total_results is None:
+                    total_results = int(data.get("totalResults", 0))
+                    logger.info(f"NVD API reports {total_results} total CVEs matching criteria")
+
+                vulnerabilities = data.get("vulnerabilities", [])
+                if not vulnerabilities:
+                    break
+
+                cves: list[CVE] = []
+                for vuln in vulnerabilities:
+                    try:
+                        cves.append(CVE.from_nvd_api(vuln))
+                    except Exception as e:
+                        cve_id_str = vuln.get("cve", {}).get("id", "unknown")
+                        logger.error(f"Failed to parse CVE {cve_id_str}: {e}")
+
+                next_index += len(vulnerabilities)
+                logger.info(f"Fetched {next_index}/{total_results} CVEs")
+                yield NVDPage(cves=cves, next_index=next_index, total_results=total_results)
+
+                if next_index >= total_results:
+                    break
 
     async def fetch_cves(
         self,
@@ -68,6 +169,9 @@ class NVDService:
     ) -> AsyncGenerator[CVE, None]:
         """Fetch CVEs from NVD API with automatic pagination.
 
+        The date range must be 120 days or shorter; use ``fetch_modified`` for
+        longer ranges.
+
         Args:
             start_date: Filter CVEs modified after this date.
             end_date: Filter CVEs modified before this date.
@@ -78,45 +182,36 @@ class NVDService:
         Yields:
             CVE instances parsed from API responses.
         """
-        params = self._build_params(
+        async for page in self.fetch_pages(
             start_date=start_date,
             end_date=end_date,
             cve_id=cve_id,
             keyword=keyword,
             results_per_page=results_per_page,
-        )
+        ):
+            for cve in page.cves:
+                yield cve
 
-        start_index = 0
-        total_results = None
+    async def fetch_modified(
+        self,
+        since: datetime,
+        until: datetime | None = None,
+    ) -> AsyncGenerator[NVDPage, None]:
+        """Fetch pages of CVEs modified in a date range of any length.
 
-        async with create_http_client(timeout=self.settings.nvd.timeout) as client:
-            while True:
-                params["startIndex"] = start_index
-                data = await self._fetch_page(client, params)
+        The range is split into windows the API accepts.
 
-                if total_results is None:
-                    total_results = data.get("totalResults", 0)
-                    logger.info(f"NVD API reports {total_results} total CVEs matching criteria")
+        Args:
+            since: Start of the range.
+            until: End of the range (default: now).
 
-                vulnerabilities = data.get("vulnerabilities", [])
-                if not vulnerabilities:
-                    break
-
-                for vuln in vulnerabilities:
-                    try:
-                        cve = CVE.from_nvd_api(vuln)
-                        yield cve
-                    except Exception as e:
-                        cve_id_str = vuln.get("cve", {}).get("id", "unknown")
-                        logger.error(f"Failed to parse CVE {cve_id_str}: {e}")
-                        continue
-
-                start_index += len(vulnerabilities)
-                logger.info(f"Fetched {start_index}/{total_results} CVEs")
-
-                # Check if we've fetched all results
-                if start_index >= total_results:
-                    break
+        Yields:
+            Pages of parsed CVEs.
+        """
+        until = until or datetime.now(UTC)
+        for window_start, window_end in date_windows(since, until):
+            async for page in self.fetch_pages(start_date=window_start, end_date=window_end):
+                yield page
 
     async def fetch_cve(self, cve_id: str) -> CVE | None:
         """Fetch a single CVE by ID.
@@ -140,14 +235,10 @@ class NVDService:
         Yields:
             CVE instances.
         """
-        end_date = datetime.now(UTC)
-        start_date = datetime.fromtimestamp(
-            end_date.timestamp() - (days * 24 * 60 * 60),
-            tz=UTC,
-        )
-
-        async for cve in self.fetch_cves(start_date=start_date, end_date=end_date):
-            yield cve
+        until = datetime.now(UTC)
+        async for page in self.fetch_modified(until - timedelta(days=days), until):
+            for cve in page.cves:
+                yield cve
 
     async def fetch_all(self) -> AsyncGenerator[CVE, None]:
         """Fetch all CVEs from NVD.
@@ -193,20 +284,19 @@ class NVDService:
 
         # NVD API requires ISO 8601 format with timezone (Z suffix for UTC)
         if start_date:
-            params["lastModStartDate"] = start_date.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            params["lastModStartDate"] = _format_date(start_date)
 
         if end_date:
-            params["lastModEndDate"] = end_date.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            params["lastModEndDate"] = _format_date(end_date)
 
         return params
 
-    @create_retry_decorator()  # type: ignore[misc, untyped-decorator]
-    async def _fetch_page(
+    async def _request_page(
         self,
         client: httpx.AsyncClient,
         params: dict[str, Any],
     ) -> dict[str, Any]:
-        """Fetch a single page of results from NVD API.
+        """Request a single page of results from NVD API, without retries.
 
         Args:
             client: HTTP client instance.
@@ -214,6 +304,10 @@ class NVDService:
 
         Returns:
             Parsed JSON response.
+
+        Raises:
+            RetryableHTTPError: For rate limiting (403 or 429) and server errors.
+            NonRetryableHTTPError: For other client errors.
         """
         await self.rate_limiter.acquire()
 
@@ -223,6 +317,11 @@ class NVDService:
             params=params,
             headers=self.headers,
         )
+
+        # NVD answers 403 when a client goes over its rate limit
+        if response.status_code == httpx.codes.FORBIDDEN:
+            logger.warning("Rate limited by NVD (HTTP 403)")
+            raise RetryableHTTPError("HTTP 403: rate limited by NVD", response.status_code)
 
         return await handle_response(response)
 
@@ -243,3 +342,10 @@ class NVDService:
                 "version": data.get("version", ""),
                 "timestamp": data.get("timestamp", ""),
             }
+
+
+def _format_date(value: datetime) -> str:
+    """Format a datetime in UTC the way the NVD API expects."""
+    if value.tzinfo is not None:
+        value = value.astimezone(UTC)
+    return value.strftime("%Y-%m-%dT%H:%M:%S.000Z")
