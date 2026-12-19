@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kibana System Password** - The secure Compose stack now reads `KIBANA_SYSTEM_PASSWORD` for the `kibana_system` user, so `KIBANA_PASSWORD` is free for the CLI's own Kibana login. Rename the variable in an existing `docker/.env`.
 
 ### Fixed
+- **`cvelk setup` in Other Kibana Spaces** - Setup failed with a data view conflict when `KIBANA_SPACE_ID` named a space other than the default one and the default space already had the dashboard, because Kibana requires these IDs to be unique across spaces. Other spaces now get their own data view and dashboard IDs (`cves-data-view-<space>`, `cvelk-main-dashboard-<space>`); the default space keeps the existing IDs.
 - **`.env` Loading** - Prefixed settings such as `ELASTICSEARCH_HOST` in `.env` were ignored; only the `ELASTICSEARCH__HOST` form worked.
 - **Docker Sync** - The image now includes `git`, which the CVE List V5 sync needs.
 - **Stale EPSS/KEV in Watch Mode** - Incremental syncs now re-apply EPSS scores and KEV status to unchanged CVEs once per new feed release, and clear KEV fields for CVEs removed from the catalog.
