@@ -9,7 +9,7 @@ Documentation: https://github.com/CVEProject/cve-schema
 
 import json
 import subprocess
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,9 @@ from loguru import logger
 from cvelk.config import Settings
 from cvelk.models.cve import CVE
 from cvelk.utils.sync_state import SyncState
+
+# Git ref that keeps the last synced commit from being garbage collected
+SYNC_REF = "refs/cvelk/last-sync"
 
 
 class CVEListV5Service:
@@ -86,52 +89,55 @@ class CVEListV5Service:
             return False
 
     def _update_repo(self) -> bool:
-        """Update the existing CVE List V5 repository.
+        """Update the existing CVE List V5 repository to the latest upstream commit.
+
+        Shallow clones fetch only the newest commit. A plain ``git pull`` would
+        download every commit since the last update, which takes a very long
+        time after a few weeks without syncing. The commit of the last successful
+        sync stays available for diffing because ``save_sync_commit`` pins it.
 
         Returns:
             True if successful, False otherwise.
         """
+        logger.info("Updating CVE List V5 repository...")
+        before = self.current_commit()
+        fetch = ["git", "fetch", "origin", "HEAD"]
+        if self.use_shallow:
+            fetch[2:2] = ["--depth", "1"]
         try:
-            logger.info("Updating CVE List V5 repository...")
-            result = subprocess.run(
-                ["git", "pull", "--ff-only"],
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            if "Already up to date" in result.stdout:
-                logger.info("Repository is already up to date")
-            else:
-                logger.info("Repository updated successfully")
-            return True
+            for cmd in (fetch, ["git", "reset", "--hard", "FETCH_HEAD"]):
+                subprocess.run(
+                    cmd,
+                    cwd=self.repo_path,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
         except subprocess.CalledProcessError as e:
             logger.error(f"Failed to update repository: {e.stderr}")
-            # Try to reset and pull
-            try:
-                subprocess.run(
-                    ["git", "fetch", "--all"],
-                    cwd=self.repo_path,
-                    capture_output=True,
-                    check=True,
-                )
-                subprocess.run(
-                    ["git", "reset", "--hard", "origin/main"],
-                    cwd=self.repo_path,
-                    capture_output=True,
-                    check=True,
-                )
-                logger.info("Repository reset and updated")
-                return True
-            except subprocess.CalledProcessError as e2:
-                logger.error(f"Failed to reset repository: {e2.stderr}")
-                return False
-        except Exception as e:
+            return False
+        except OSError as e:
             logger.error(f"Unexpected error updating repository: {e}")
             return False
 
-    def iter_cve_files(self, changed_only: bool = False) -> Generator[Path, None, None]:
+        if self.current_commit() == before:
+            logger.info("Repository is already up to date")
+        else:
+            logger.info("Repository updated successfully")
+        return True
+
+    def iter_cve_files(
+        self,
+        changed_only: bool = False,
+        also_ids: Iterable[str] = (),
+    ) -> Generator[Path, None, None]:
         """Iterate over all CVE JSON files in the repository.
+
+        Args:
+            changed_only: Only yield files changed since the last successful sync.
+                Without a checkpoint this falls back to every file.
+            also_ids: With ``changed_only``, also yield the files for these CVE IDs
+                (for example CVEs whose NVD record changed).
 
         Yields:
             Path to each CVE JSON file.
@@ -144,7 +150,12 @@ class CVEListV5Service:
         if changed_only:
             changed_files = self._changed_cve_files()
             if changed_files is not None:
+                seen = {path.name for path in changed_files}
+                extra_files = [
+                    path for path in self._files_for_ids(also_ids) if path.name not in seen
+                ]
                 yield from changed_files
+                yield from extra_files
                 return
 
         # Filter by years if specified
@@ -170,6 +181,35 @@ class CVEListV5Service:
 
                 # Yield all JSON files in this range directory
                 yield from sorted(range_dir.glob("CVE-*.json"))
+
+    def cve_file_path(self, cve_id: str) -> Path | None:
+        """Return where a CVE's record lives in the repository, or None for a malformed ID.
+
+        Records are grouped by year and thousands, e.g. ``cves/2024/12xxx/CVE-2024-12345.json``.
+        """
+        parts = cve_id.strip().upper().split("-")
+        if len(parts) != 3 or parts[0] != "CVE" or not (parts[1] + parts[2]).isdigit():
+            return None
+        year, number = parts[1], parts[2]
+        return (
+            self.repo_path
+            / "cves"
+            / year
+            / f"{int(number) // 1000}xxx"
+            / f"CVE-{year}-{number}.json"
+        )
+
+    def _files_for_ids(self, cve_ids: Iterable[str]) -> list[Path]:
+        """Return existing record files for CVE IDs, honoring the years filter."""
+        files: list[Path] = []
+        for cve_id in sorted(set(cve_ids)):
+            path = self.cve_file_path(cve_id)
+            if path is None or not path.exists():
+                continue
+            if self.years_filter and int(path.parent.parent.name) not in self.years_filter:
+                continue
+            files.append(path)
+        return files
 
     def _changed_cve_files(self) -> list[Path] | None:
         """Return CVE files added or modified since the last successful sync.
@@ -259,10 +299,23 @@ class CVEListV5Service:
         return self.state.get("commit")
 
     def save_sync_commit(self) -> bool:
-        """Record the current repository commit after a successful sync."""
+        """Record the current repository commit after a successful sync.
+
+        The commit is also pinned with a git ref so garbage collection keeps it
+        for the next incremental diff, even after later shallow updates.
+        """
         commit = self.current_commit()
         if not commit:
             return False
+        try:
+            subprocess.run(
+                ["git", "update-ref", SYNC_REF, commit],
+                cwd=self.repo_path,
+                capture_output=True,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as e:
+            logger.warning(f"Unable to pin sync commit {commit}: {e}")
         return self.state.set("commit", commit)
 
     def count_cves(self) -> int:
@@ -296,13 +349,21 @@ class CVEListV5Service:
             logger.error(f"Failed to parse {file_path}: {e}")
             return None
 
-    def iter_cves(self, changed_only: bool = False) -> Generator[CVE, None, None]:
-        """Iterate over all CVEs in the repository.
+    def iter_cves(
+        self,
+        changed_only: bool = False,
+        also_ids: Iterable[str] = (),
+    ) -> Generator[CVE, None, None]:
+        """Iterate over CVEs in the repository.
+
+        Args:
+            changed_only: Only parse records changed since the last successful sync.
+            also_ids: With ``changed_only``, also parse the records for these CVE IDs.
 
         Yields:
             Parsed CVE objects.
         """
-        for file_path in self.iter_cve_files(changed_only=changed_only):
+        for file_path in self.iter_cve_files(changed_only=changed_only, also_ids=also_ids):
             cve = self.parse_cve_file(file_path)
             if cve:
                 yield cve

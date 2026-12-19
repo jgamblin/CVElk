@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch --no-skip-nvd` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
+
 ### Changed
+- **NVD Scores** - NVD's own (Primary) CVSS scores and CWE are preferred over the CNA's (Secondary) ones when NVD lists both.
+- **NVD Retries** - HTTP 403 rate-limit responses are retried, and each page gets up to `NVD_MAX_RETRIES` attempts (default 8) with longer backoff. The default `NVD_TIMEOUT` is now 60 seconds.
 - **Elastic Stack 9.5.5** - Updated Elasticsearch and Kibana development and production deployments.
 - **Python 3.14 Image** - The Docker image now runs on Python 3.14, and CI tests Python 3.11 through 3.14.
 - **NVD Rate Limits** - Configured rate limits now control the NVD client, with API-key defaults preserved.
@@ -19,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kibana System Password** - The secure Compose stack now reads `KIBANA_SYSTEM_PASSWORD` for the `kibana_system` user, so `KIBANA_PASSWORD` is free for the CLI's own Kibana login. Rename the variable in an existing `docker/.env`.
 
 ### Fixed
+- **`sync-nvd --days` Over 120** - Longer ranges are split into the 120-day windows the NVD API accepts instead of failing.
+- **Slow V5 Updates After Downtime** - Shallow clones now fetch only the newest commit. `git pull` downloaded every commit since the last update, which took over 10 minutes after two months without syncing. The last synced commit is pinned with a git ref so incremental diffs keep working.
 - **`.env` Loading** - Prefixed settings such as `ELASTICSEARCH_HOST` in `.env` were ignored; only the `ELASTICSEARCH__HOST` form worked.
 - **Docker Sync** - The image now includes `git`, which the CVE List V5 sync needs.
 - **Stale EPSS/KEV in Watch Mode** - Incremental syncs now re-apply EPSS scores and KEV status to unchanged CVEs once per new feed release, and clear KEV fields for CVEs removed from the catalog.

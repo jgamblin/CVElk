@@ -6,11 +6,17 @@ data, indexes them in batches and removes rejected CVEs from the index.
 
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
+import httpx
 from loguru import logger
+from tenacity import RetryError
 
 from cvelk.models.cve import CVE
-from cvelk.services import ElasticsearchService, EPSSService, KEVService
+from cvelk.services import ElasticsearchService, EPSSService, KEVService, NVDService
+from cvelk.utils.http_client import HTTPClientError
+from cvelk.utils.nvd_cache import NVDCache
 from cvelk.utils.sync_state import SyncState
 
 # Progress callback; messages may contain Rich markup.
@@ -18,6 +24,116 @@ Reporter = Callable[[str], None]
 
 EPSS_STATE_KEY = "epss_score_date"
 KEV_STATE_KEY = "kev_version"
+
+# NVD cache bookkeeping keys
+NVD_CHECKPOINT_KEY = "last_modified_checkpoint"
+NVD_FULL_STARTED_KEY = "full_fetch_started"
+NVD_FULL_NEXT_INDEX_KEY = "full_fetch_next_index"
+
+# Incremental NVD fetches start this long before the checkpoint, to cover clock
+# skew and records NVD publishes a little after their lastModified time.
+NVD_CHECKPOINT_OVERLAP = timedelta(hours=1)
+
+
+class NVDLookup(Protocol):
+    """Anything that returns the NVD record for a CVE ID, like a dict or NVDCache."""
+
+    def get(self, cve_id: str, /) -> CVE | None:
+        """Return the NVD record for a CVE, if known."""
+        ...
+
+
+@dataclass
+class NVDUpdate:
+    """Outcome of bringing the NVD cache up to date."""
+
+    # CVEs whose NVD record changed; None when the cache was (re)built, so any
+    # CVE may have changed.
+    changed_ids: set[str] | None
+    fetched: int = 0
+    complete: bool = True
+
+
+async def update_nvd_cache(
+    nvd_service: NVDService,
+    cache: NVDCache,
+    report: Callable[[str], None] | None = None,
+    now: datetime | None = None,
+) -> NVDUpdate:
+    """Fetch new and changed NVD records into the cache.
+
+    The first run downloads every record, and resumes where it stopped if it is
+    interrupted. Later runs fetch only records modified since the previous run.
+    A failed fetch keeps what was saved and leaves the checkpoint alone, so the
+    next run fetches the rest.
+
+    Args:
+        nvd_service: NVD API client.
+        cache: Cache to update.
+        report: Progress callback.
+        now: Current time (for tests).
+
+    Returns:
+        Which CVEs changed, how many records were fetched, and whether the
+        fetch finished.
+    """
+    report = report or (lambda _message: None)
+    started = now or datetime.now(UTC)
+    checkpoint = cache.get_meta(NVD_CHECKPOINT_KEY)
+    changed: set[str] = set()
+    update = NVDUpdate(changed_ids=None if checkpoint is None else changed)
+
+    try:
+        if checkpoint is None:
+            await _fetch_all_into_cache(nvd_service, cache, started, update, report)
+        else:
+            since = datetime.fromisoformat(checkpoint) - NVD_CHECKPOINT_OVERLAP
+            report(f"Fetching NVD changes since {since:%Y-%m-%d %H:%M} UTC...")
+            async for page in nvd_service.fetch_modified(since, started):
+                update.fetched += cache.store(page.cves)
+                changed.update(cve.cve_id for cve in page.cves)
+            cache.store([], {NVD_CHECKPOINT_KEY: started.isoformat()})
+    except (HTTPClientError, httpx.HTTPError, RetryError) as e:
+        logger.error(f"NVD fetch failed after saving {update.fetched:,} records: {e}")
+        update.complete = False
+        if checkpoint is None:
+            # Partial first download: nothing to re-index until it finishes
+            update.changed_ids = changed
+
+    return update
+
+
+async def _fetch_all_into_cache(
+    nvd_service: NVDService,
+    cache: NVDCache,
+    started: datetime,
+    update: NVDUpdate,
+    report: Callable[[str], None],
+) -> None:
+    """Download every NVD record, resuming an interrupted download."""
+    full_started = cache.get_meta(NVD_FULL_STARTED_KEY) or started.isoformat()
+    start_index = int(cache.get_meta(NVD_FULL_NEXT_INDEX_KEY) or 0)
+    if start_index:
+        report(f"Resuming NVD download at record {start_index:,}...")
+    else:
+        report("Downloading all NVD records (first run only, this may take a while)...")
+
+    async for page in nvd_service.fetch_pages(start_index=start_index):
+        update.fetched += cache.store(
+            page.cves,
+            {NVD_FULL_STARTED_KEY: full_started, NVD_FULL_NEXT_INDEX_KEY: str(page.next_index)},
+        )
+        report(f"Downloading NVD records... {page.next_index:,}/{page.total_results:,}")
+
+    # Records modified during the download are picked up by the next incremental fetch
+    cache.store(
+        [],
+        {
+            NVD_CHECKPOINT_KEY: full_started,
+            NVD_FULL_STARTED_KEY: None,
+            NVD_FULL_NEXT_INDEX_KEY: None,
+        },
+    )
 
 
 @dataclass
@@ -88,7 +204,7 @@ class SyncPipeline:
         *,
         epss_service: EPSSService | None = None,
         kev_service: KEVService | None = None,
-        nvd_cache: dict[str, CVE] | None = None,
+        nvd_cache: NVDLookup | None = None,
         batch_size: int = 1000,
         report: Reporter | None = None,
     ):
@@ -98,7 +214,7 @@ class SyncPipeline:
             es_service: Elasticsearch service to write to.
             epss_service: Loaded EPSS service, or None to skip EPSS enrichment.
             kev_service: Loaded KEV service, or None to skip KEV enrichment.
-            nvd_cache: NVD records by CVE ID to merge into each CVE, if any.
+            nvd_cache: NVD records to merge into each CVE, if any.
             batch_size: Number of CVEs to index or delete per batch.
             report: Progress callback.
         """
@@ -111,7 +227,7 @@ class SyncPipeline:
 
     def enrich(self, cve: CVE) -> None:
         """Apply NVD, EPSS and KEV data to a CVE in place."""
-        if self.nvd_cache and (nvd_cve := self.nvd_cache.get(cve.cve_id)):
+        if self.nvd_cache is not None and (nvd_cve := self.nvd_cache.get(cve.cve_id)):
             merge_nvd_data(cve, nvd_cve)
         if self.epss_service:
             self.epss_service.enrich_cve(cve)
