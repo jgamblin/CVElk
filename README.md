@@ -12,7 +12,7 @@ A modern vulnerability intelligence platform that aggregates CVE data from multi
 
 - **387,000+ CVEs** available from the CVE List V5 repository
 - **Auto-Updating** - Watch mode syncs every 15 minutes automatically
-- **16-Panel Kibana Dashboard** with real-time vulnerability intelligence
+- **19-Panel Kibana Dashboard** with real-time vulnerability intelligence
 - **4 Data Sources** - CVE List V5, NVD, EPSS, and CISA KEV
 - **Simple Setup** - 4 commands to get running
 - **Modern Python CLI** - Beautiful interface with rich output
@@ -82,6 +82,7 @@ Each CVE record is enriched with:
 - **EPSS Score** - Probability of exploitation in the next 30 days
 - **KEV Status** - Whether the CVE is in CISA's Known Exploited Vulnerabilities catalog
 - **KEV Details** - Date added, ransomware usage, required action deadline
+- **SSVC Decisions** - CISA's Exploitation (none, poc, active), Automatable (yes, no) and Technical Impact (partial, total) assessments from its ADP container, indexed as `ssvcExploitation`, `ssvcAutomatable` and `ssvcTechnicalImpact`
 - **Attack Vectors** - Network, Adjacent, Local, Physical
 - **Vulnerability Status** - Published, Modified, Analyzed, Rejected
 
@@ -107,6 +108,9 @@ The CVElk dashboard provides comprehensive vulnerability intelligence:
 | **KEV Cumulative Growth** | Area chart of KEV additions over time |
 | **CVSS Score Distribution** | Histogram of base scores |
 | **Vulnerability Status** | Published, Modified, Analyzed breakdown |
+| **SSVC Exploitation** | Table of CVEs by CISA's assessment: none, proof of concept, or active exploitation |
+| **SSVC Automatable** | Whether exploitation can be automated |
+| **SSVC Technical Impact** | Partial or total control of the affected system |
 
 ## 📖 CLI Commands
 
@@ -215,7 +219,7 @@ For example, `75` means a 75% exploitation probability.
                       ┌────────────▼────────────┐
                       │        Kibana           │
                       │        9.5.5           │
-                      │    16-Panel Dashboard   │
+                      │    19-Panel Dashboard   │
                       └─────────────────────────┘
 ```
 

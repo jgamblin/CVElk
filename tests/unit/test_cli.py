@@ -276,3 +276,26 @@ def test_stats_explains_missing_index(monkeypatch) -> None:
 
     assert result.exit_code == 1
     assert "does not exist yet" in result.output
+
+
+def test_search_shows_ssvc_exploitation(monkeypatch) -> None:
+    """Search results show CISA's SSVC exploitation status."""
+    monkeypatch.setattr(cli, "ElasticsearchService", FakeES)
+    monkeypatch.setattr(
+        FakeES,
+        "search_cves",
+        lambda self, query, size: [
+            {
+                "cveId": "CVE-2024-0001",
+                "baseScore": 9.8,
+                "baseSeverity": "CRITICAL",
+                "ssvcExploitation": "active",
+                "description": "Exploited",
+            }
+        ],
+    )
+
+    result = runner.invoke(cli.app, ["search", "exploited"])
+
+    assert result.exit_code == 0, result.output
+    assert "active" in result.output
