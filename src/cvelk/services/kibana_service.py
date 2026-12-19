@@ -7,6 +7,7 @@ Handles Kibana operations including:
 """
 
 import base64
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,10 @@ import httpx
 from loguru import logger
 
 from cvelk.config import Settings
+
+# IDs the bundled dashboard NDJSON uses for its saved objects
+DATA_VIEW_ID = "cves-data-view"
+DASHBOARD_ID = "cvelk-main-dashboard"
 
 
 class KibanaService:
@@ -43,6 +48,17 @@ class KibanaService:
             credentials = f"{settings.kibana.username}:{password}"
             encoded = base64.b64encode(credentials.encode()).decode()
             self._headers["Authorization"] = f"Basic {encoded}"
+
+    def _object_id(self, base_id: str) -> str:
+        """Return the saved object ID to use in the configured space.
+
+        Kibana requires data view and dashboard IDs to be unique across all
+        spaces, so spaces other than the default one get their own IDs.
+        """
+        space = self.settings.kibana.space_id
+        if space and space != "default":
+            return f"{base_id}-{space}"
+        return base_id
 
     def _url(self, path: str) -> str:
         """Build full URL for Kibana API endpoint.
@@ -130,12 +146,16 @@ class KibanaService:
         self,
         file_path: str | Path,
         overwrite: bool = True,
+        id_replacements: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Import saved objects (dashboards, visualizations, etc.) from NDJSON file.
 
         Args:
             file_path: Path to NDJSON file with saved objects.
             overwrite: Whether to overwrite existing objects.
+            id_replacements: Saved object IDs to rename, everywhere they appear
+                in the file (object IDs and references, including references
+                inside dashboard panels).
 
         Returns:
             Import result dictionary.
@@ -155,6 +175,9 @@ class KibanaService:
             async with httpx.AsyncClient(timeout=30) as client:
                 # Read file content
                 content = file_path.read_bytes()
+                for old_id, new_id in (id_replacements or {}).items():
+                    if old_id != new_id:
+                        content = content.replace(old_id.encode(), new_id.encode())
 
                 # Use multipart form upload
                 files = {"file": (file_path.name, content, "application/ndjson")}
@@ -229,7 +252,7 @@ class KibanaService:
         name: str,
         index_pattern: str,
         time_field: str = "published",
-        data_view_id: str = "cves-data-view",
+        data_view_id: str = DATA_VIEW_ID,
     ) -> dict[str, Any]:
         """Create a Kibana data view (index pattern).
 
@@ -346,6 +369,8 @@ if (doc.containsKey('cvssV4BaseScore') && doc['cvssV4BaseScore'].size() > 0) {
             Setup result, including ``dashboard_url`` when the import succeeded.
         """
         result: dict[str, Any] = {}
+        data_view_id = self._object_id(DATA_VIEW_ID)
+        dashboard_id = self._object_id(DASHBOARD_ID)
 
         # Step 1: Create data view with explicit ID that matches the dashboard
         # This includes the runtime field for cvssVersion
@@ -353,7 +378,7 @@ if (doc.containsKey('cvssV4BaseScore') && doc['cvssV4BaseScore'].size() > 0) {
             name="CVEs",
             index_pattern=self.settings.elasticsearch.index_name,
             time_field="published",
-            data_view_id="cves-data-view",
+            data_view_id=data_view_id,
         )
         result["data_view"] = dv_result
 
@@ -366,20 +391,23 @@ if (doc.containsKey('cvssV4BaseScore') && doc['cvssV4BaseScore'].size() > 0) {
         result["dark_theme"] = theme_result
 
         # Step 3: Import dashboard from NDJSON
-        import_result = await self.import_saved_objects(dashboard_path)
+        import_result = await self.import_saved_objects(
+            dashboard_path,
+            id_replacements={DATA_VIEW_ID: data_view_id, DASHBOARD_ID: dashboard_id},
+        )
         result["import"] = import_result
 
         # Extract dashboard ID and set URL
         if "successResults" in import_result:
             for obj in import_result["successResults"]:
                 if obj.get("type") == "dashboard":
-                    dashboard_id = obj.get("destinationId") or obj.get("id")
-                    result["dashboard_url"] = await self.get_dashboard_url(dashboard_id)
-                    await self.set_default_dashboard(dashboard_id)
+                    imported_id = obj.get("destinationId") or obj.get("id")
+                    result["dashboard_url"] = await self.get_dashboard_url(imported_id)
+                    await self.set_default_dashboard(imported_id)
                     break
         elif import_result.get("successCount", 0) > 0:
             # Dashboard was imported but no successResults (overwrite case)
-            result["dashboard_url"] = await self.get_dashboard_url("cvelk-main-dashboard")
-            await self.set_default_dashboard("cvelk-main-dashboard")
+            result["dashboard_url"] = await self.get_dashboard_url(dashboard_id)
+            await self.set_default_dashboard(dashboard_id)
 
         return result

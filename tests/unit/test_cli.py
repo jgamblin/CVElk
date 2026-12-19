@@ -360,3 +360,26 @@ async def test_sync_nvd_full_rebuilds_cache_and_index(
     v5 = FakeV5.instances[0]
     assert v5.changed_only is False
     assert v5.ids_only is None
+
+
+def test_search_shows_ssvc_exploitation(monkeypatch) -> None:
+    """Search results show CISA's SSVC exploitation status."""
+    monkeypatch.setattr(cli, "ElasticsearchService", FakeES)
+    monkeypatch.setattr(
+        FakeES,
+        "search_cves",
+        lambda self, query, size: [
+            {
+                "cveId": "CVE-2024-0001",
+                "baseScore": 9.8,
+                "baseSeverity": "CRITICAL",
+                "ssvcExploitation": "active",
+                "description": "Exploited",
+            }
+        ],
+    )
+
+    result = runner.invoke(cli.app, ["search", "exploited"])
+
+    assert result.exit_code == 0, result.output
+    assert "active" in result.output

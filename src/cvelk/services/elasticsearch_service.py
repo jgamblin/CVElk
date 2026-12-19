@@ -10,14 +10,14 @@ Handles all Elasticsearch operations including:
 from collections.abc import Iterable, Iterator
 from typing import Any
 
-from elasticsearch import Elasticsearch, helpers
+from elasticsearch import BadRequestError, Elasticsearch, helpers
 from loguru import logger
 
 from cvelk.config import Settings
 from cvelk.models.cve import CVE
 
 # Elasticsearch index mapping for CVE data
-CVE_INDEX_MAPPING = {
+CVE_INDEX_MAPPING: dict[str, Any] = {
     "mappings": {
         "properties": {
             "cveId": {"type": "keyword"},
@@ -39,6 +39,13 @@ CVE_INDEX_MAPPING = {
             "kevDateAdded": {"type": "date"},
             "kevDueDate": {"type": "date"},
             "kevRansomwareUse": {"type": "boolean"},
+            # SSVC decision points (CISA ADP)
+            "ssvcExploitation": {"type": "keyword"},
+            "ssvcAutomatable": {"type": "keyword"},
+            "ssvcTechnicalImpact": {"type": "keyword"},
+            "ssvcRole": {"type": "keyword"},
+            "ssvcVersion": {"type": "keyword"},
+            "ssvcTimestamp": {"type": "date"},
             # CVSS v3 fields
             "cvssV3Version": {"type": "keyword"},
             "cvssV3VectorString": {"type": "keyword"},
@@ -168,6 +175,7 @@ class ElasticsearchService:
 
         if self.client.indices.exists(index=index):
             logger.info(f"Index '{index}' already exists")
+            self._update_mapping(index)
             return
 
         logger.info(f"Creating index '{index}' with CVE mapping")
@@ -176,6 +184,23 @@ class ElasticsearchService:
             body=CVE_INDEX_MAPPING,
         )
         logger.info(f"Index '{index}' created successfully")
+
+    def _update_mapping(self, index: str) -> None:
+        """Add fields introduced since the index was created to its mapping.
+
+        Adding fields is always allowed. A field already mapped with a different
+        type cannot change; that is logged, and recreating the index fixes it.
+        """
+        try:
+            self.client.indices.put_mapping(
+                index=index,
+                properties=CVE_INDEX_MAPPING["mappings"]["properties"],
+            )
+        except BadRequestError as e:
+            logger.warning(
+                f"Could not update the mapping of index '{index}': {e.message}. "
+                "Delete and re-sync the index to apply the current mapping."
+            )
 
     def delete_index(self, index_name: str | None = None) -> None:
         """Delete the CVE index.
