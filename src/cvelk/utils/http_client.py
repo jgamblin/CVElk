@@ -121,9 +121,16 @@ def create_retry_decorator(
         wait=wait_exponential(multiplier=1, min=min_wait, max=max_wait),
         before_sleep=lambda retry_state: logger.warning(
             f"Retrying request (attempt {retry_state.attempt_number}): "
-            f"{retry_state.outcome.exception() if retry_state.outcome else 'unknown error'}"
+            f"{_describe(retry_state.outcome.exception() if retry_state.outcome else None)}"
         ),
     )
+
+
+def _describe(error: BaseException | None) -> str:
+    """Describe an exception for logs; timeouts often have an empty message."""
+    if error is None:
+        return "unknown error"
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 async def handle_response(response: httpx.Response) -> dict[str, Any]:

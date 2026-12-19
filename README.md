@@ -29,7 +29,7 @@ cd docker && docker compose up -d && cd ..
 ln -s docker/.env .env
 docker cp cvelk-es01:/usr/share/elasticsearch/config/certs/ca/ca.crt docker/certs/ca.crt
 
-# 2. Sync CVE data (the full sync can take several hours without an NVD API key)
+# 2. Sync CVE data (the first run downloads every NVD record; later runs fetch only changes)
 python -m cvelk sync
 
 # 3. Setup the dashboard
@@ -50,13 +50,14 @@ cvelk watch
 # Custom interval (every 5 minutes)
 cvelk watch --interval 5
 
-# Include NVD enrichment (slower but more complete)
+# Include NVD enrichment
 cvelk watch --no-skip-nvd
 ```
 
-The watch mode runs continuously. With NVD enrichment skipped, it uses incremental
-CVE List V5 synchronization after the first successful run. A full NVD crawl is
-rate-limited unless `NVD_API_KEY` is configured.
+The watch mode runs continuously and, after the first successful run, processes
+only CVEs whose CVE List V5 or NVD record changed. With NVD enrichment on, the
+first update downloads every NVD record into the local cache (see below); later
+updates fetch only NVD changes.
 
 ## 📊 Data Sources
 
@@ -160,6 +161,9 @@ for local testing only.
 | `ELASTICSEARCH_HOST` | Elasticsearch URL | `http://localhost:9200` |
 | `KIBANA_HOST` | Kibana URL | `http://localhost:5601` |
 | `NVD_API_KEY` | NVD API key (higher NVD rate limit) | - |
+| `NVD_TIMEOUT` | Seconds to wait for one NVD API page | `60` |
+| `NVD_MAX_RETRIES` | Attempts per NVD API page before giving up | `8` |
+| `DATA_DIR` | Where the CVE List V5 clone, NVD cache and sync state live | `./data` |
 | `LOG_LEVEL` | Logging level | `INFO` |
 
 ### NVD API Key (Recommended)
@@ -170,6 +174,15 @@ Get a free API key for substantially faster NVD fetching:
 2. Set `NVD_API_KEY=your-key` in your environment
 
 Without key: 5 requests/30 seconds | With key: 50 requests/30 seconds
+
+### NVD Cache
+
+NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first
+NVD-enriched sync downloads every record; if it is interrupted, the next sync
+continues where it stopped. Later syncs ask NVD only for records modified since
+the previous sync, then re-index those CVEs. Rate-limit responses (HTTP 403 and
+429) and server errors are retried with backoff. Delete the file to force a
+complete re-download.
 
 EPSS values stored in Elasticsearch use percentages from `0` to `100`.
 For example, `75` means a 75% exploitation probability.

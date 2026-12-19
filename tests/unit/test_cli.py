@@ -8,7 +8,8 @@ from typer.testing import CliRunner
 
 from cvelk import cli
 from cvelk.models.cve import CVE
-from cvelk.sync import SyncPipeline
+from cvelk.sync import NVDUpdate, SyncPipeline
+from cvelk.utils.nvd_cache import NVDCache
 from cvelk.utils.sync_state import SyncState
 
 runner = CliRunner()
@@ -47,12 +48,12 @@ def test_watch_defaults_to_incremental_v5_only(recorded_sync) -> None:
 
 
 def test_watch_no_skip_nvd_enables_nvd(recorded_sync) -> None:
-    """--no-skip-nvd turns NVD enrichment on, which requires a complete scan."""
+    """--no-skip-nvd turns NVD enrichment on and stays incremental."""
     result = runner.invoke(cli.app, ["watch", "--no-skip-nvd", "--interval", "1"])
 
     assert result.exit_code == 0, result.output
     assert recorded_sync[0]["skip_nvd"] is False
-    assert recorded_sync[0]["incremental"] is False
+    assert recorded_sync[0]["incremental"] is True
 
 
 class FakeES:
@@ -98,6 +99,7 @@ class FakeV5:
         self.state = SyncState(settings.data_dir / "state.json")
         self.commit: str | None = "abc123"
         self.changed_only: bool | None = None
+        self.also_ids: set[str] = set()
         self.saved = False
         FakeV5.instances.append(self)
 
@@ -113,8 +115,9 @@ class FakeV5:
     def removed_cve_ids(self):
         return ["CVE-2020-0001"]
 
-    def iter_cves(self, changed_only=False):
+    def iter_cves(self, changed_only=False, also_ids=()):
         self.changed_only = changed_only
+        self.also_ids = set(also_ids)
         now = datetime(2024, 1, 1, tzinfo=UTC)
         yield CVE(cve_id="CVE-2024-0001", published=now, last_modified=now, description="x")
 
@@ -171,6 +174,60 @@ async def test_incremental_without_checkpoint_scans_everything(
     await cli._run_sync_v5(
         mock_settings,
         skip_nvd=True,
+        skip_epss=False,
+        skip_kev=False,
+        batch_size=10,
+        incremental=True,
+    )
+
+    assert FakeV5.instances[0].changed_only is False
+    assert fake_services == ["mark"]
+
+
+@pytest.fixture
+def nvd_update(monkeypatch):
+    """Make the NVD cache update report the given result."""
+    calls: list[NVDCache] = []
+
+    def set_result(update: NVDUpdate) -> list[NVDCache]:
+        async def fake_update(_nvd_service, cache, _report):
+            calls.append(cache)
+            return update
+
+        monkeypatch.setattr(cli, "update_nvd_cache", fake_update)
+        return calls
+
+    return set_result
+
+
+async def test_incremental_sync_reindexes_nvd_changes(
+    fake_services, mock_settings, nvd_update
+) -> None:
+    """CVEs whose NVD record changed are re-indexed along with changed V5 records."""
+    calls = nvd_update(NVDUpdate(changed_ids={"CVE-2023-0005"}, fetched=1))
+
+    await cli._run_sync_v5(
+        mock_settings,
+        skip_nvd=False,
+        skip_epss=False,
+        skip_kev=False,
+        batch_size=10,
+        incremental=True,
+    )
+
+    v5 = FakeV5.instances[0]
+    assert v5.changed_only is True
+    assert v5.also_ids == {"CVE-2023-0005"}
+    assert calls[0].path == mock_settings.data_dir / "nvd-cache.sqlite3"
+
+
+async def test_new_nvd_cache_forces_complete_scan(fake_services, mock_settings, nvd_update) -> None:
+    """Right after the NVD cache is built every CVE needs NVD data, so nothing is skipped."""
+    nvd_update(NVDUpdate(changed_ids=None, fetched=3))
+
+    await cli._run_sync_v5(
+        mock_settings,
+        skip_nvd=False,
         skip_epss=False,
         skip_kev=False,
         batch_size=10,

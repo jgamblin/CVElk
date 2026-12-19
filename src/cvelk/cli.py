@@ -30,7 +30,8 @@ from cvelk.services import (
     KibanaService,
     NVDService,
 )
-from cvelk.sync import Reporter, SyncPipeline, SyncResult
+from cvelk.sync import Reporter, SyncPipeline, SyncResult, update_nvd_cache
+from cvelk.utils.nvd_cache import CACHE_FILENAME, NVDCache
 
 # Create Typer app
 app = typer.Typer(
@@ -133,16 +134,29 @@ async def _load_enrichment(
     return epss_service, kev_service
 
 
-async def _load_nvd_cache(settings: "Settings", report: Reporter) -> dict[str, "CVE"]:
-    """Fetch every NVD record, keyed by CVE ID, for merging into V5 records."""
-    report("Fetching NVD data (this may take a while)...")
-    nvd_cache: dict[str, CVE] = {}
-    async for cve in NVDService(settings).fetch_all():
-        nvd_cache[cve.cve_id] = cve
-        if len(nvd_cache) % 5000 == 0:
-            report(f"Fetching NVD data... {len(nvd_cache):,} CVEs")
-    report(f"[green]✓[/] Loaded {len(nvd_cache):,} NVD records")
-    return nvd_cache
+async def _update_nvd_cache(
+    settings: "Settings",
+    cache: NVDCache,
+    report: Reporter,
+) -> set[str] | None:
+    """Bring the NVD cache up to date.
+
+    Returns:
+        IDs of CVEs whose NVD record changed, or None when the cache was just
+        built and every CVE needs NVD data.
+    """
+    update = await update_nvd_cache(NVDService(settings), cache, report)
+    if update.complete:
+        report(
+            f"[green]✓[/] NVD cache up to date ({update.fetched:,} records fetched, "
+            f"{cache.count():,} cached)"
+        )
+    else:
+        console.print(
+            "[yellow]![/] NVD fetch did not finish; using cached NVD data. "
+            "The next sync continues where this one stopped."
+        )
+    return update.changed_ids
 
 
 def _summary(result: SyncResult) -> str:
@@ -278,9 +292,10 @@ async def _run_sync_v5(
 ) -> None:
     """Sync from the CVE List V5 repository, optionally merging NVD data.
 
-    With ``incremental``, only records changed since the last successful sync are
-    processed, and EPSS/KEV values on unchanged CVEs are refreshed when a new
-    feed release is out.
+    NVD data comes from a local cache that is brought up to date first. With
+    ``incremental``, only CVEs whose V5 or NVD record changed since the last
+    successful sync are processed, and EPSS/KEV values on unchanged CVEs are
+    refreshed when a new feed release is out.
     """
     with _progress() as progress:
         task = progress.add_task("Starting...", total=None)
@@ -289,6 +304,7 @@ async def _run_sync_v5(
             progress.update(task, description=message)
 
         es_service = _connect_elasticsearch(settings, report)
+        nvd_cache: NVDCache | None = None
         try:
             v5_service = CVEListV5Service(settings)
             report("Cloning/updating CVE List V5 repository...")
@@ -303,7 +319,10 @@ async def _run_sync_v5(
             epss_service, kev_service = await _load_enrichment(
                 settings, skip_epss, skip_kev, report
             )
-            nvd_cache = None if skip_nvd else await _load_nvd_cache(settings, report)
+            nvd_changed: set[str] | None = set()
+            if not skip_nvd:
+                nvd_cache = NVDCache(settings.data_dir / CACHE_FILENAME)
+                nvd_changed = await _update_nvd_cache(settings, nvd_cache, report)
 
             pipeline = SyncPipeline(
                 es_service,
@@ -314,13 +333,18 @@ async def _run_sync_v5(
                 report=report,
             )
 
-            # Without a checkpoint an incremental sync falls back to a complete scan
-            incremental = incremental and v5_service.load_sync_commit() is not None
+            # Without a checkpoint, or right after the NVD cache was built, an
+            # incremental sync falls back to a complete scan
+            incremental = (
+                incremental
+                and nvd_changed is not None
+                and v5_service.load_sync_commit() is not None
+            )
             removed_ids = v5_service.removed_cve_ids() if incremental else []
 
             report("Processing CVEs from repository...")
             result = await pipeline.run(
-                v5_service.iter_cves(changed_only=incremental),
+                v5_service.iter_cves(changed_only=incremental, also_ids=nvd_changed or ()),
                 removed_ids=removed_ids,
             )
 
@@ -333,6 +357,8 @@ async def _run_sync_v5(
                 v5_service.save_sync_commit()
             es_service.refresh()
         finally:
+            if nvd_cache is not None:
+                nvd_cache.close()
             es_service.close()
 
         report(_summary(result))
@@ -455,7 +481,9 @@ def sync(
 
     This is the main sync command that:
     1. Fetches CVE data from CVE List V5 (authoritative source)
-    2. Enriches with NVD data (CVSS scores, CWEs, status)
+    2. Enriches with NVD data (CVSS scores, CWEs, status). The first run
+       downloads every NVD record into a local cache; later runs fetch only
+       records changed since the previous run.
     3. Enriches with EPSS scores (exploitation probability)
     4. Enriches with CISA KEV catalog (known exploited vulnerabilities)
 
@@ -707,7 +735,9 @@ def watch(
     """Watch for CVE updates and sync automatically.
 
     Runs continuous updates at the specified interval (default: 15 minutes).
-    By default, skips NVD enrichment for faster incremental updates.
+    By default, skips NVD enrichment. With --no-skip-nvd, the first update
+    downloads every NVD record into a local cache (a one-time wait of up to a
+    few hours without an API key); later updates fetch only NVD changes.
 
     The CVE List V5 repository updates every 7 minutes, so a 15-minute
     interval ensures you catch all updates with minimal load.
@@ -716,7 +746,7 @@ def watch(
         cvelk watch                    # Update every 15 minutes
         cvelk watch --interval 30      # Update every 30 minutes
         cvelk watch --interval 5       # Update every 5 minutes
-        cvelk watch --no-skip-nvd      # Include NVD enrichment (full sync each time)
+        cvelk watch --no-skip-nvd      # Include NVD enrichment
     """
     import time  # noqa: PLC0415
     from datetime import datetime  # noqa: PLC0415
@@ -737,7 +767,6 @@ def watch(
         console.print(f"\n[bold cyan]═══ Update #{update_count} at {timestamp} ═══[/]")
 
         try:
-            # NVD merging needs every record, so only V5-only updates are incremental
             asyncio.run(
                 _run_sync_v5(
                     settings,
@@ -745,7 +774,7 @@ def watch(
                     skip_epss=skip_epss,
                     skip_kev=skip_kev,
                     batch_size=1000,
-                    incremental=skip_nvd,
+                    incremental=True,
                 )
             )
             console.print(f"[green]✓[/] Update complete. Next update in {interval} minutes.")

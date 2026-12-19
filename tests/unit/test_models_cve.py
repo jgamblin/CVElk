@@ -301,3 +301,57 @@ class TestFromCVEV5:
 
         assert v5.cvss_v3 == nvd
         assert nvd.attack_complexity == AttackComplexity.LOW
+
+
+class TestNVDPrimaryMetrics:
+    """NVD's own (Primary) assessment wins over the CNA's (Secondary) one."""
+
+    @staticmethod
+    def _v31(source_type: str, score: float, severity: str) -> dict:
+        return {
+            "source": "nvd@nist.gov" if source_type == "Primary" else "cna@example.com",
+            "type": source_type,
+            "cvssData": {
+                "version": "3.1",
+                "vectorString": f"CVSS:3.1/{source_type}",
+                "baseScore": score,
+                "baseSeverity": severity,
+            },
+        }
+
+    def test_primary_cvss_preferred(self, sample_nvd_cve_response) -> None:
+        """A Primary score listed after a Secondary one is still chosen."""
+        sample_nvd_cve_response["cve"]["metrics"] = {
+            "cvssMetricV31": [
+                self._v31("Secondary", 5.3, "MEDIUM"),
+                self._v31("Primary", 9.8, "CRITICAL"),
+            ],
+        }
+
+        cve = CVE.from_nvd_api(sample_nvd_cve_response)
+
+        assert cve.cvss_v3 is not None
+        assert cve.cvss_v3.base_score == 9.8
+
+    def test_secondary_used_without_primary(self, sample_nvd_cve_response) -> None:
+        """Without an NVD assessment the CNA score is used."""
+        sample_nvd_cve_response["cve"]["metrics"] = {
+            "cvssMetricV31": [self._v31("Secondary", 5.3, "MEDIUM")],
+        }
+
+        cve = CVE.from_nvd_api(sample_nvd_cve_response)
+
+        assert cve.cvss_v3 is not None
+        assert cve.cvss_v3.base_score == 5.3
+
+    def test_primary_cwe_first(self, sample_nvd_cve_response) -> None:
+        """NVD's CWE becomes the primary CWE even when the CNA's is listed first."""
+        sample_nvd_cve_response["cve"]["weaknesses"] = [
+            {"type": "Secondary", "description": [{"lang": "en", "value": "CWE-20"}]},
+            {"type": "Primary", "description": [{"lang": "en", "value": "CWE-79"}]},
+        ]
+
+        cve = CVE.from_nvd_api(sample_nvd_cve_response)
+
+        assert cve.primary_cwe == "CWE-79"
+        assert [w.cwe_id for w in cve.weaknesses] == ["CWE-79", "CWE-20"]

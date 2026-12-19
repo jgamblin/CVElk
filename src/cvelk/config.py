@@ -130,10 +130,16 @@ class NVDSettings(_SectionSettings):
         description="Number of results per API page",
     )
     timeout: int = Field(
-        default=30,
+        default=60,
         ge=5,
-        le=120,
-        description="API request timeout in seconds",
+        le=300,
+        description="API request timeout in seconds (full pages can be slow)",
+    )
+    max_retries: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        description="Attempts per API page before giving up",
     )
 
     @property
