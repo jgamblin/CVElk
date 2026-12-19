@@ -118,6 +118,9 @@ def fetch_cves(start_date: datetime, end_date: datetime) -> list[CVE]:
 - Aim for >80% code coverage
 - Use pytest fixtures for common test data
 - Mark slow tests with `@pytest.mark.slow`
+- Put tests that need Elasticsearch or Kibana in `tests/integration/`; they are
+  skipped unless `CVELK_IT_ELASTICSEARCH_HOST` (and `CVELK_IT_KIBANA_HOST`) is set,
+  and CI runs them against the Elastic Stack version in `docker/`
 
 ```bash
 # Run all tests
@@ -125,6 +128,10 @@ make test
 
 # Run with coverage
 make test-cov
+
+# Run integration tests against Elasticsearch and Kibana
+# (start the dev stack first: make docker-up)
+make test-integration
 
 # Run specific tests
 pytest tests/unit/test_models_cve.py -v

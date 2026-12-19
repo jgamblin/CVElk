@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **SSVC Fields** - CISA's SSVC decision points from the CVE List V5 ADP container are indexed as `ssvcExploitation` (none, poc, active), `ssvcAutomatable` (yes, no) and `ssvcTechnicalImpact` (partial, total), with `ssvcRole`, `ssvcVersion` and `ssvcTimestamp`. CISA's decision is preferred when a CNA also publishes one. The dashboard gains three SSVC panels and `cvelk search` shows the exploitation status. Re-run `cvelk sync` (or `cvelk sync-v5`) to fill the fields on existing documents, and `cvelk setup` to import the new panels.
 - **Mapping Updates for Existing Indexes** - Syncs add fields introduced since an index was created to its mapping, so new fields get their intended types instead of dynamic `text` mappings.
+- **Integration Tests** - CI now runs tests against real Elasticsearch and Kibana 9.5.5: the index mapping, bulk indexing, updates and deletes, KEV cleanup, a full and an incremental `sync` from a local CVE List V5 repository, and `cvelk setup`. Run them locally with `make test-integration`.
 - **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch --no-skip-nvd` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 
 ### Changed
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **`cvelk setup` in Other Kibana Spaces** - Setup failed with a data view conflict when `KIBANA_SPACE_ID` named a space other than the default one and the default space already had the dashboard, because Kibana requires these IDs to be unique across spaces. Other spaces now get their own data view and dashboard IDs (`cves-data-view-<space>`, `cvelk-main-dashboard-<space>`); the default space keeps the existing IDs.
+- **Deleted V5 Records Left in the Index** - When an incremental sync saw a deleted record and a new, similar one, git reported them as a rename, so the deleted CVE was never removed from the index. Changes are now listed without rename detection.
 - **`sync-nvd --days` Over 120** - Longer ranges are split into the 120-day windows the NVD API accepts instead of failing.
 - **Slow V5 Updates After Downtime** - Shallow clones now fetch only the newest commit. `git pull` downloaded every commit since the last update, which took over 10 minutes after two months without syncing. The last synced commit is pinned with a git ref so incremental diffs keep working.
 - **`.env` Loading** - Prefixed settings such as `ELASTICSEARCH_HOST` in `.env` were ignored; only the `ELASTICSEARCH__HOST` form worked.
