@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Integration Tests** - CI now runs tests against real Elasticsearch and Kibana 9.5.5: the index mapping, bulk indexing, updates and deletes, KEV cleanup, a full and an incremental `sync` from a local CVE List V5 repository, and `cvelk setup`. Run them locally with `make test-integration`.
 - **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch --no-skip-nvd` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 
 ### Changed
@@ -24,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kibana System Password** - The secure Compose stack now reads `KIBANA_SYSTEM_PASSWORD` for the `kibana_system` user, so `KIBANA_PASSWORD` is free for the CLI's own Kibana login. Rename the variable in an existing `docker/.env`.
 
 ### Fixed
+- **Deleted V5 Records Left in the Index** - When an incremental sync saw a deleted record and a new, similar one, git reported them as a rename, so the deleted CVE was never removed from the index. Changes are now listed without rename detection.
 - **`sync-nvd --days` Over 120** - Longer ranges are split into the 120-day windows the NVD API accepts instead of failing.
 - **Slow V5 Updates After Downtime** - Shallow clones now fetch only the newest commit. `git pull` downloaded every commit since the last update, which took over 10 minutes after two months without syncing. The last synced commit is pinned with a git ref so incremental diffs keep working.
 - **`.env` Loading** - Prefixed settings such as `ELASTICSEARCH_HOST` in `.env` were ignored; only the `ELASTICSEARCH__HOST` form worked.
