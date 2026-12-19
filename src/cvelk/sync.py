@@ -59,6 +59,7 @@ async def update_nvd_cache(
     cache: NVDCache,
     report: Callable[[str], None] | None = None,
     now: datetime | None = None,
+    since: datetime | None = None,
 ) -> NVDUpdate:
     """Fetch new and changed NVD records into the cache.
 
@@ -72,6 +73,8 @@ async def update_nvd_cache(
         cache: Cache to update.
         report: Progress callback.
         now: Current time (for tests).
+        since: Also fetch records modified after this time, when it is earlier
+            than the checkpoint. Ignored on the first run, which fetches everything.
 
     Returns:
         Which CVEs changed, how many records were fetched, and whether the
@@ -87,9 +90,11 @@ async def update_nvd_cache(
         if checkpoint is None:
             await _fetch_all_into_cache(nvd_service, cache, started, update, report)
         else:
-            since = datetime.fromisoformat(checkpoint) - NVD_CHECKPOINT_OVERLAP
-            report(f"Fetching NVD changes since {since:%Y-%m-%d %H:%M} UTC...")
-            async for page in nvd_service.fetch_modified(since, started):
+            start = datetime.fromisoformat(checkpoint) - NVD_CHECKPOINT_OVERLAP
+            if since is not None:
+                start = min(start, since)
+            report(f"Fetching NVD changes since {start:%Y-%m-%d %H:%M} UTC...")
+            async for page in nvd_service.fetch_modified(start, started):
                 update.fetched += cache.store(page.cves)
                 changed.update(cve.cve_id for cve in page.cves)
             cache.store([], {NVD_CHECKPOINT_KEY: started.isoformat()})
@@ -101,6 +106,17 @@ async def update_nvd_cache(
             update.changed_ids = changed
 
     return update
+
+
+def reset_nvd_cache(cache: NVDCache) -> None:
+    """Make the next cache update download every NVD record again.
+
+    Cached records stay usable until they are replaced.
+    """
+    cache.store(
+        [],
+        {NVD_CHECKPOINT_KEY: None, NVD_FULL_STARTED_KEY: None, NVD_FULL_NEXT_INDEX_KEY: None},
+    )
 
 
 async def _fetch_all_into_cache(

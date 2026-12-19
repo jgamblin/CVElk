@@ -194,3 +194,17 @@ def test_shallow_update_keeps_checkpoint_diffable(mock_settings, tmp_path: Path)
         check=True,
     )
     assert commits.stdout.strip() == "1"
+
+
+def test_iter_cves_for_ids(repo_service: CVEListV5Service) -> None:
+    """Only the named records are parsed; missing IDs and other years are skipped."""
+    repo_service.years_filter = [2022, 2024]
+
+    ids = [
+        cve.cve_id
+        for cve in repo_service.iter_cves_for_ids(
+            ["CVE-2024-0003", "CVE-2022-0100", "CVE-2023-0009", "CVE-2021-0404"]
+        )
+    ]
+
+    assert ids == ["CVE-2022-0100", "CVE-2024-0003"]

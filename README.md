@@ -50,14 +50,29 @@ cvelk watch
 # Custom interval (every 5 minutes)
 cvelk watch --interval 5
 
-# Include NVD enrichment
-cvelk watch --no-skip-nvd
+# Skip NVD enrichment
+cvelk watch --skip-nvd
 ```
 
 The watch mode runs continuously and, after the first successful run, processes
-only CVEs whose CVE List V5 or NVD record changed. With NVD enrichment on, the
-first update downloads every NVD record into the local cache (see below); later
-updates fetch only NVD changes.
+only CVEs whose CVE List V5 or NVD record changed. NVD enrichment is on by
+default: unless `cvelk sync` already built the local NVD cache (see below), the
+first update downloads every NVD record into it; later updates fetch only NVD
+changes.
+
+To run watch mode in Docker next to the stack, start the Compose `watch`
+profile. It builds the CVElk image, keeps its data in a Docker volume, and
+restarts with the stack:
+
+```bash
+cd docker && docker compose --profile watch up -d && cd ..
+docker logs -f cvelk-watch
+```
+
+Set `WATCH_INTERVAL` (minutes) in `docker/.env` to change the interval. The first
+update clones the CVE List V5 repository and downloads all of NVD, so expect it
+to take about half an hour without an NVD API key. `docker-compose.dev.yml` has
+the same profile for the development stack.
 
 ## 📊 Data Sources
 
@@ -130,6 +145,11 @@ cvelk sync-v5 --incremental
 # Skip NVD enrichment (much faster)
 cvelk sync --skip-nvd
 
+# Refresh NVD data only: re-index CVEs whose NVD record changed since the last update
+cvelk sync-nvd
+cvelk sync-nvd --days 30      # Also re-check NVD changes from the last 30 days
+cvelk sync-nvd --full         # Re-download all of NVD and re-index every CVE
+
 # Skip EPSS or KEV enrichment
 cvelk sync --skip-epss --skip-kev
 
@@ -180,9 +200,11 @@ Without key: 5 requests/30 seconds | With key: 50 requests/30 seconds
 NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first
 NVD-enriched sync downloads every record; if it is interrupted, the next sync
 continues where it stopped. Later syncs ask NVD only for records modified since
-the previous sync, then re-index those CVEs. Rate-limit responses (HTTP 403 and
-429) and server errors are retried with backoff. Delete the file to force a
-complete re-download.
+the previous sync, then re-index those CVEs. `cvelk sync-nvd` does the same
+without the rest of a sync, rebuilding each changed CVE from its CVE List V5
+record so V5 fields such as SSVC are kept. Rate-limit responses (HTTP 403 and
+429) and server errors are retried with backoff. Run `cvelk sync-nvd --full` to
+force a complete re-download.
 
 EPSS values stored in Elasticsearch use percentages from `0` to `100`.
 For example, `75` means a 75% exploitation probability.

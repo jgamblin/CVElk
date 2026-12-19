@@ -14,9 +14,11 @@ from cvelk.sync import (
     NVD_CHECKPOINT_KEY,
     NVD_CHECKPOINT_OVERLAP,
     NVD_FULL_NEXT_INDEX_KEY,
+    NVD_FULL_STARTED_KEY,
     NVDUpdate,
     SyncPipeline,
     merge_nvd_data,
+    reset_nvd_cache,
     update_nvd_cache,
 )
 from cvelk.utils.http_client import HTTPClientError
@@ -287,6 +289,45 @@ async def test_incremental_nvd_update(nvd_cache) -> None:
         changed_ids={"CVE-2024-0001", "CVE-2024-0002"}, fetched=2, complete=True
     )
     assert nvd_cache.get_meta(NVD_CHECKPOINT_KEY) == NOW.isoformat()
+
+
+@pytest.mark.parametrize(
+    ("since", "expected_start"),
+    [
+        (datetime(2026, 10, 1, tzinfo=UTC), datetime(2026, 10, 1, tzinfo=UTC)),
+        (datetime(2026, 11, 20, tzinfo=UTC), datetime(2026, 11, 1, tzinfo=UTC)),
+    ],
+    ids=["earlier-than-checkpoint", "later-than-checkpoint"],
+)
+async def test_incremental_update_since(nvd_cache, since, expected_start) -> None:
+    """``since`` widens the fetch to older changes but never skips ones after the checkpoint."""
+    checkpoint = datetime(2026, 11, 1, 1, tzinfo=UTC)
+    nvd_cache.store([], {NVD_CHECKPOINT_KEY: checkpoint.isoformat()})
+    nvd = FakeNVD([["CVE-2024-0001"]])
+
+    await update_nvd_cache(nvd, nvd_cache, now=NOW, since=since)
+
+    assert nvd.modified_range == (expected_start, NOW)
+
+
+async def test_reset_cache_downloads_everything_again(nvd_cache) -> None:
+    """After a reset the next update is a fresh full download, even mid-download."""
+    nvd_cache.store(
+        [make_cve("CVE-2024-0001")],
+        {
+            NVD_CHECKPOINT_KEY: NOW.isoformat(),
+            NVD_FULL_STARTED_KEY: NOW.isoformat(),
+            NVD_FULL_NEXT_INDEX_KEY: "2000",
+        },
+    )
+
+    reset_nvd_cache(nvd_cache)
+    nvd = FakeNVD([["CVE-2024-0001", "CVE-2024-0002"]])
+    update = await update_nvd_cache(nvd, nvd_cache, now=NOW)
+
+    assert nvd.start_index == 0
+    assert update.changed_ids is None
+    assert nvd_cache.count() == 2
 
 
 async def test_failed_incremental_update_keeps_checkpoint(nvd_cache) -> None:

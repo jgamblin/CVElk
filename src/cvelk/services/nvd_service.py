@@ -226,32 +226,6 @@ class NVDService:
             return cve
         return None
 
-    async def fetch_recent(self, days: int = 7) -> AsyncGenerator[CVE, None]:
-        """Fetch CVEs modified in the last N days.
-
-        Args:
-            days: Number of days to look back.
-
-        Yields:
-            CVE instances.
-        """
-        until = datetime.now(UTC)
-        async for page in self.fetch_modified(until - timedelta(days=days), until):
-            for cve in page.cves:
-                yield cve
-
-    async def fetch_all(self) -> AsyncGenerator[CVE, None]:
-        """Fetch all CVEs from NVD.
-
-        Warning: This can take a very long time and make many API requests.
-
-        Yields:
-            CVE instances.
-        """
-        logger.warning("Fetching ALL CVEs from NVD. This may take several hours.")
-        async for cve in self.fetch_cves():
-            yield cve
-
     def _build_params(
         self,
         start_date: datetime | None = None,
