@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 - **Watch Service in Docker Compose** - Both Compose files have an opt-in `watch` profile (`docker compose --profile watch up -d`) that runs `cvelk watch` next to the stack, with its data in a Docker volume. `WATCH_INTERVAL` sets the interval in minutes.
+- **Integration Tests** - CI now runs tests against real Elasticsearch and Kibana 9.5.5: the index mapping, bulk indexing, updates and deletes, KEV cleanup, a full and an incremental `sync` from a local CVE List V5 repository, and `cvelk setup`. Run them locally with `make test-integration`.
+- **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch --no-skip-nvd` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 
 ### Changed
 - **NVD in Watch Mode** - `cvelk watch` now includes NVD enrichment by default; use `--skip-nvd` to turn it off. Updates fetch only NVD changes, so this costs one or two NVD requests per update once the NVD cache exists.
@@ -29,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **`sync-nvd` Erasing V5 Data** - `sync-nvd` indexed bare NVD records over complete documents, which wiped SSVC fields, CVSS scores only the CNA provides, and the CNA's description. It now rebuilds each CVE from its CVE List V5 record with NVD data merged in, the same way `sync` does.
 - **Watch Logs in Containers** - Without a terminal, watch mode no longer redraws its countdown every second, which wrote about 900 updates to the container log between syncs.
+- **Deleted V5 Records Left in the Index** - When an incremental sync saw a deleted record and a new, similar one, git reported them as a rename, so the deleted CVE was never removed from the index. Changes are now listed without rename detection.
 - **`sync-nvd --days` Over 120** - Longer ranges are split into the 120-day windows the NVD API accepts instead of failing.
 - **Slow V5 Updates After Downtime** - Shallow clones now fetch only the newest commit. `git pull` downloaded every commit since the last update, which took over 10 minutes after two months without syncing. The last synced commit is pinned with a git ref so incremental diffs keep working.
 - **`.env` Loading** - Prefixed settings such as `ELASTICSEARCH_HOST` in `.env` were ignored; only the `ELASTICSEARCH__HOST` form worked.

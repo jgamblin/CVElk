@@ -88,6 +88,62 @@ jobs:
           files: ./coverage.xml
           fail_ci_if_error: false
 
+  integration:
+    name: Integration (Elastic Stack)
+    runs-on: ubuntu-latest
+    # Keep these image versions in step with docker/*.yml; a unit test checks it.
+    services:
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms1g -Xmx1g
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 30
+      kibana:
+        image: docker.elastic.co/kibana/kibana:9.5.5
+        env:
+          ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+        ports:
+          - 5601:5601
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Wait for Kibana
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -s http://localhost:5601/api/status | grep -q '"level":"available"'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Kibana did not become available"
+          curl -s http://localhost:5601/api/status || true
+          exit 1
+
+      - name: Run integration tests
+        env:
+          CVELK_IT_ELASTICSEARCH_HOST: http://localhost:9200
+          CVELK_IT_KIBANA_HOST: http://localhost:5601
+        run: pytest tests/integration -v -m integration
+
   build:
     name: Build Package
     runs-on: ubuntu-latest

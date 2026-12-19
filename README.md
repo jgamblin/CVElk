@@ -254,6 +254,10 @@ make lint        # Run linter
 make test        # Run tests
 make format      # Format code
 make type-check  # Type checking
+
+# Integration tests against a running stack (defaults to the dev stack on
+# localhost; each run uses its own index and Kibana space and removes them)
+make test-integration
 ```
 
 ## 📜 License

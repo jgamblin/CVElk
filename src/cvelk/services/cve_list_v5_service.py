@@ -246,11 +246,14 @@ class CVEListV5Service:
             return None
 
         try:
+            # --no-renames: CVE records look alike, so git would otherwise report a
+            # deleted record plus a new one as a rename and hide the deletion.
             result = subprocess.run(
                 [
                     "git",
                     "diff",
                     "--name-only",
+                    "--no-renames",
                     f"--diff-filter={diff_filter}",
                     previous_commit,
                     "HEAD",

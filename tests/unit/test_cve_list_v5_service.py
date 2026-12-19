@@ -208,3 +208,37 @@ def test_iter_cves_for_ids(repo_service: CVEListV5Service) -> None:
     ]
 
     assert ids == ["CVE-2022-0100", "CVE-2024-0003"]
+
+
+def test_deleted_record_is_reported_when_a_similar_one_is_added(
+    mock_settings, tmp_path: Path
+) -> None:
+    """A deletion plus a similar new record in one sync is not mistaken for a rename."""
+    repo = tmp_path / "cvelistV5"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    body = {"containers": {"cna": {"descriptions": [{"lang": "en", "value": "x" * 2000}]}}}
+
+    def write(cve_id: str) -> Path:
+        path = repo / "cves" / "2024" / "0xxx" / f"{cve_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"cveMetadata": {"cveId": cve_id}, **body}))
+        return path
+
+    deleted = write("CVE-2024-0003")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "initial")
+    mock_settings.data_dir = tmp_path / "data"
+    mock_settings.cve_list_v5.local_path = repo
+    service = CVEListV5Service(mock_settings)
+    assert service.save_sync_commit() is True
+
+    deleted.unlink()
+    write("CVE-2024-0004")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "delete one record, add another")
+
+    assert service.removed_cve_ids() == ["CVE-2024-0003"]
+    assert [path.name for path in service.iter_cve_files(changed_only=True)] == [
+        "CVE-2024-0004.json"
+    ]

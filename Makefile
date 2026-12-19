@@ -1,4 +1,4 @@
-.PHONY: help install dev lint format type-check test test-cov clean build docker-build docker-up docker-down sync setup
+.PHONY: help install dev lint format type-check test test-integration test-cov clean build docker-build docker-up docker-down sync setup
 
 # Default target
 help:
@@ -13,6 +13,7 @@ help:
 	@echo "  format       Format code (ruff format)"
 	@echo "  type-check   Run type checker (mypy)"
 	@echo "  test         Run tests"
+	@echo "  test-integration  Run integration tests (needs Elasticsearch and Kibana)"
 	@echo "  test-cov     Run tests with coverage"
 	@echo "  clean        Remove build artifacts"
 	@echo ""
@@ -53,6 +54,12 @@ type-check:
 
 test:
 	pytest tests/ -v
+
+# Uses its own index and Kibana space, so the development stack's data is left alone
+test-integration:
+	CVELK_IT_ELASTICSEARCH_HOST=$${CVELK_IT_ELASTICSEARCH_HOST:-http://localhost:9200} \
+	CVELK_IT_KIBANA_HOST=$${CVELK_IT_KIBANA_HOST:-http://localhost:5601} \
+	pytest tests/integration -v -m integration
 
 test-cov:
 	pytest tests/ -v --cov=cvelk --cov-report=term-missing --cov-report=html
