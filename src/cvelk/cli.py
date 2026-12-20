@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 from cvelk import __version__
 from cvelk.config import get_settings
+from cvelk.heartbeat import Heartbeat
+from cvelk.heartbeat import check as check_heartbeat
 from cvelk.services import (
     CVEListV5Service,
     ElasticsearchService,
@@ -54,9 +56,16 @@ def version_callback(value: bool) -> None:
 
 
 def setup_logging(verbose: bool = False) -> None:
-    """Configure logging based on verbosity."""
+    """Configure logging from ``--verbose``, else the LOG_LEVEL setting."""
     logger.remove()
-    level = "DEBUG" if verbose else "INFO"
+    if verbose:
+        level = "DEBUG"
+    else:
+        try:
+            level = get_settings().log_level
+        except ValueError:
+            # Invalid settings are reported by the command that needs them
+            level = "INFO"
     log_format = (
         "<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>"
     )
@@ -89,9 +98,14 @@ def main(
 
 
 def _progress() -> Progress:
-    """Create the spinner progress display used by the sync commands."""
+    """Create the spinner progress display used by the sync commands.
+
+    Without a terminal (container logs, redirected output) only the final
+    message is written, so the spinner column is left out of it.
+    """
+    columns = [SpinnerColumn()] if console.is_terminal else []
     return Progress(
-        SpinnerColumn(),
+        *columns,
         TextColumn("[progress.description]{task.description}"),
         console=console,
     )
@@ -328,19 +342,23 @@ async def _run_sync_v5(
     skip_kev: bool,
     batch_size: int,
     incremental: bool = False,
+    heartbeat: Heartbeat | None = None,
 ) -> None:
     """Sync from the CVE List V5 repository, optionally merging NVD data.
 
     NVD data comes from a local cache that is brought up to date first. With
     ``incremental``, only CVEs whose V5 or NVD record changed since the last
     successful sync are processed, and EPSS/KEV values on unchanged CVEs are
-    refreshed when a new feed release is out.
+    refreshed when a new feed release is out. ``heartbeat`` is told about
+    every progress report, for the watch-mode health check.
     """
     with _progress() as progress:
         task = progress.add_task("Starting...", total=None)
 
         def report(message: str) -> None:
             progress.update(task, description=message)
+            if heartbeat is not None:
+                heartbeat.progress()
 
         es_service = _connect_elasticsearch(settings, report)
         nvd_cache: NVDCache | None = None
@@ -580,11 +598,7 @@ def setup(
     async def _setup() -> None:
         kb_service = KibanaService(settings)
 
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console=console,
-        ) as progress:
+        with _progress() as progress:
             task = progress.add_task("Checking Kibana connection...", total=None)
 
             if not await kb_service.ping():
@@ -803,12 +817,14 @@ def watch(
     console.print(f"[dim]KEV enrichment: {'Disabled' if skip_kev else 'Enabled'}[/]")
     console.print("\n[yellow]Press Ctrl+C to stop[/]\n")
 
+    heartbeat = Heartbeat(interval)
     update_count = 0
     while True:
         update_count += 1
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         console.print(f"\n[bold cyan]═══ Update #{update_count} at {timestamp} ═══[/]")
 
+        heartbeat.started()
         try:
             asyncio.run(
                 _run_sync_v5(
@@ -818,10 +834,13 @@ def watch(
                     skip_kev=skip_kev,
                     batch_size=1000,
                     incremental=True,
+                    heartbeat=heartbeat,
                 )
             )
+            heartbeat.finished(ok=True)
             console.print(f"[green]✓[/] Update complete. Next update in {interval} minutes.")
         except Exception as e:
+            heartbeat.finished(ok=False)
             console.print(f"[red]✗[/] Update failed: {e}")
             console.print(f"[yellow]Will retry in {interval} minutes.[/]")
 
@@ -839,6 +858,19 @@ def watch(
         except KeyboardInterrupt:
             console.print("\n\n[yellow]Watch mode stopped by user.[/]")
             raise typer.Exit(0) from None
+
+
+@app.command(hidden=True)
+def healthcheck() -> None:
+    """Exit non-zero if watch mode in this container stalled or keeps failing.
+
+    Used by the Docker image's HEALTHCHECK. Containers that do not run watch
+    mode always pass.
+    """
+    healthy, reason = check_heartbeat()
+    console.print(reason, markup=False, highlight=False)
+    if not healthy:
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

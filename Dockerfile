@@ -46,9 +46,6 @@ RUN pip install --no-cache-dir ./*.whl \
 # Create data directory
 RUN mkdir -p /app/data && chown cvelk:cvelk /app/data
 
-# Copy dashboard resources
-COPY --chown=cvelk:cvelk src/cvelk/resources/ ./resources/
-
 # Switch to non-root user
 USER cvelk
 
@@ -56,9 +53,10 @@ USER cvelk
 ENV PYTHONUNBUFFERED=1
 ENV DATA_DIR=/app/data
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "from cvelk import __version__; print(__version__)" || exit 1
+# Fails when 'cvelk watch' stops making progress or its last three updates
+# failed; containers running other commands always pass
+HEALTHCHECK --interval=60s --timeout=15s --start-period=30s --retries=3 \
+    CMD ["cvelk", "healthcheck"]
 
 # Default command
 ENTRYPOINT ["cvelk"]
