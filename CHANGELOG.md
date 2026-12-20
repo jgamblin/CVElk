@@ -7,20 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-19
+
+First tagged release of the v2 rewrite. If you ran CVElk from `main` before this release: re-run `cvelk sync` and `cvelk setup` to pick up the new fields and dashboard panels, rename `KIBANA_PASSWORD` to `KIBANA_SYSTEM_PASSWORD` in `docker/.env` for the secure Compose stack, and note that `watch` now includes NVD enrichment by default.
+
 ### Added
+- **CVE List V5 Source** - CVEs come from the CVEProject/cvelistV5 repository, the authoritative CVE source, with NVD, EPSS, KEV and SSVC data merged in
+- **NVD 2.0 API Support** - Complete migration from deprecated NVD 1.1 feeds to NVD 2.0 REST API
+- **CISA KEV Integration** - Automatic enrichment with Known Exploited Vulnerabilities data
+- **CVSS v4.0 Support** - Parse and store CVSS 4.0 scores alongside v3.x and v2.0
+- **Modern CLI** - New command-line interface built with Typer and Rich
+- **Async Architecture** - Asynchronous HTTP clients for improved performance
+- **Pydantic Models** - Type-safe data validation throughout
+- **Rate Limiting** - Automatic rate limiting with NVD API key support
+- **Retry Logic** - Exponential backoff for transient failures
+- **Docker Security** - Production-ready Docker setup with TLS and authentication
+- **CI/CD Pipeline** - GitHub Actions for unit tests, integration tests against Elasticsearch and Kibana, security scanning, and releases
 - **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 - **Watch Service in Docker Compose** - Both Compose files have an opt-in `watch` profile (`docker compose --profile watch up -d`) that runs `cvelk watch` next to the stack, with its data in a Docker volume. `WATCH_INTERVAL` sets the interval in minutes.
 - **SSVC Fields** - CISA's SSVC decision points from the CVE List V5 ADP container are indexed as `ssvcExploitation` (none, poc, active), `ssvcAutomatable` (yes, no) and `ssvcTechnicalImpact` (partial, total), with `ssvcRole`, `ssvcVersion` and `ssvcTimestamp`. CISA's decision is preferred when a CNA also publishes one. The dashboard gains three SSVC panels and `cvelk search` shows the exploitation status. Re-run `cvelk sync` (or `cvelk sync-v5`) to fill the fields on existing documents, and `cvelk setup` to import the new panels.
 - **Mapping Updates for Existing Indexes** - Syncs add fields introduced since an index was created to its mapping, so new fields get their intended types instead of dynamic `text` mappings.
-- **Integration Tests** - CI now runs tests against real Elasticsearch and Kibana 9.5.5: the index mapping, bulk indexing, updates and deletes, KEV cleanup, a full and an incremental `sync` from a local CVE List V5 repository, and `cvelk setup`. Run them locally with `make test-integration`.
 
 ### Changed
+- **Project Structure** - Reorganized as proper Python package with `src/` layout
+- **Dependencies** - Updated all dependencies to latest versions
+- **Configuration** - Environment-based configuration with Pydantic Settings
 - **NVD in Watch Mode** - `cvelk watch` now includes NVD enrichment by default; use `--skip-nvd` to turn it off. Updates fetch only NVD changes, so this costs one or two NVD requests per update once the NVD cache exists.
 - **`sync-nvd` Uses the NVD Cache** - `cvelk sync-nvd` updates the NVD cache and re-indexes the CVEs whose NVD record changed since the last update, instead of the last 7 days. `--days N` also re-checks changes from the last N days, and `--full` re-downloads all of NVD and re-indexes every CVE. It needs the CVE List V5 repository, which it clones or updates.
 - **NVD Scores** - NVD's own (Primary) CVSS scores and CWE are preferred over the CNA's (Secondary) ones when NVD lists both.
 - **NVD Retries** - HTTP 403 rate-limit responses are retried, and each page gets up to `NVD_MAX_RETRIES` attempts (default 8) with longer backoff. The default `NVD_TIMEOUT` is now 60 seconds.
 - **Elastic Stack 9.5.5** - Updated Elasticsearch and Kibana development and production deployments.
-- **Python 3.14 Image** - The Docker image now runs on Python 3.14, and CI tests Python 3.11 through 3.14.
+- **Python 3.15 Image** - The Docker image runs on Python 3.15, and CI tests Python 3.11 through 3.14.
 - **NVD Rate Limits** - Configured rate limits now control the NVD client, with API-key defaults preserved.
 - **Incremental V5 Sync** - Watch mode can process only CVE files changed since the last successful repository sync.
 - **EPSS Units** - Dashboard thresholds and documentation now use the stored 0-100 percentage scale.
@@ -41,7 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Docker Sync** - The image now includes `git`, which the CVE List V5 sync needs.
 - **Stale EPSS/KEV in Watch Mode** - Incremental syncs now re-apply EPSS scores and KEV status to unchanged CVEs once per new feed release, and clear KEV fields for CVEs removed from the catalog.
 - **Rejected CVEs** - Rejected CVEs, and records deleted from the CVE List V5 repository, are removed from the index.
-- **`watch --no-skip-nvd`** - The flag now exists, so watch mode can include NVD enrichment.
 - **EPSS Score Date** - The score date in the EPSS feed header is parsed again.
 - **NVD CWE Placeholders** - `NVD-CWE-Other` and `NVD-CWE-noinfo` are kept as-is instead of becoming `CWE-NVD-CWE-Other`.
 - **Sync Results Visible Immediately** - Syncs refresh the index when they finish, so `cvelk stats` and searches see the new documents without waiting for the 30-second refresh interval.
@@ -49,39 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Example Configuration** - `docker/.env.example` now works for both Compose and the CLI (HTTP Kibana URL, CA certificate path).
 
 ### Removed
+- **NVD 1.1 Feeds** - Removed deprecated JSON feed support (EOL December 2023)
+- **Legacy Script** - Replaced `CVElk.sh` with proper Python CLI
 - **Unused Code** - The standalone `setup_dashboard.py` script, the programmatic dashboard fallback in `KibanaService`, and the unused `parse_cve_v5_record` parser. `cvelk setup` now requires the dashboard NDJSON file.
 - **Root `docker-compose.yml`** - It ran Elasticsearch 8.17, which the 9.x client cannot connect to. Use `docker/docker-compose.yml` or `docker/docker-compose.dev.yml`.
 - **Unused Dependencies** - `pandas`, `Pillow`, `fonttools` and `requests` (and their stub packages).
 
-## [2.0.0] - 2024-XX-XX
-
-### Added
-- **NVD 2.0 API Support** - Complete migration from deprecated NVD 1.1 feeds to NVD 2.0 REST API
-- **CISA KEV Integration** - Automatic enrichment with Known Exploited Vulnerabilities data
-- **CVSS v4.0 Support** - Parse and store CVSS 4.0 scores alongside v3.x and v2.0
-- **Modern CLI** - New command-line interface built with Typer and Rich
-- **Async Architecture** - Asynchronous HTTP clients for improved performance
-- **Pydantic Models** - Type-safe data validation throughout
-- **Rate Limiting** - Automatic rate limiting with NVD API key support
-- **Retry Logic** - Exponential backoff for transient failures
-- **Docker Security** - Production-ready Docker setup with TLS and authentication
-- **CI/CD Pipeline** - GitHub Actions for testing, security scanning, and releases
-- **Comprehensive Tests** - Unit and integration test suite with pytest
-
-### Changed
-- **Project Structure** - Reorganized as proper Python package with `src/` layout
-- **Dependencies** - Updated all dependencies to latest versions
-- **Elasticsearch** - Updated to Elasticsearch 8.12 with security enabled by default
-- **Configuration** - Environment-based configuration with Pydantic Settings
-
-### Removed
-- **NVD 1.1 Feeds** - Removed deprecated JSON feed support (EOL December 2023)
-- **Legacy Script** - Replaced `CVElk.sh` with proper Python CLI
-
-### Fixed
-- Various bug fixes and improvements from community feedback
-
-## [1.0.0] - 2022-XX-XX
+## [1.0.0] - 2022-10-28
 
 ### Added
 - Initial release
@@ -93,5 +83,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 [Unreleased]: https://github.com/jgamblin/CVElk/compare/v2.0.0...HEAD
-[2.0.0]: https://github.com/jgamblin/CVElk/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/jgamblin/CVElk/releases/tag/v1.0.0
+[2.0.0]: https://github.com/jgamblin/CVElk/compare/3e226c99d05fa97a9b1340c3ad667cd317a9d353...v2.0.0
+[1.0.0]: https://github.com/jgamblin/CVElk/tree/3e226c99d05fa97a9b1340c3ad667cd317a9d353

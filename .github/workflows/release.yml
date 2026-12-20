@@ -45,6 +45,18 @@ jobs:
         with:
           python-version: "3.11"
 
+      # The package is built from pyproject.toml, so a tag that names another
+      # version would publish under the wrong number
+      - name: Check the release matches the package version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          package_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$package_version" != "$VERSION" ]; then
+            echo "::error::Release version $VERSION does not match pyproject.toml ($package_version)"
+            exit 1
+          fi
+
       - name: Install build tools
         run: |
           python -m pip install --upgrade pip
