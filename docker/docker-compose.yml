@@ -6,7 +6,7 @@ name: cvelk
 services:
   # Setup container - generates certificates and credentials
   setup:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
     container_name: cvelk-setup
     volumes:
       - certs:/usr/share/elasticsearch/config/certs
@@ -65,7 +65,7 @@ services:
 
   # Elasticsearch node
   es01:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
     container_name: cvelk-es01
     depends_on:
       setup:
@@ -111,7 +111,7 @@ services:
 
   # Kibana
   kib01:
-    image: docker.elastic.co/kibana/kibana:9.5.5
+    image: docker.elastic.co/kibana/kibana:9.6.0
     container_name: cvelk-kib01
     depends_on:
       es01:
@@ -174,6 +174,29 @@ services:
       - certs:/app/certs:ro
       - cvelkdata:/app/data
     restart: unless-stopped
+    networks:
+      - elastic
+
+  # Imports the CVElk data view and dashboard into Kibana once, then exits
+  # (part of the watch profile; re-run with: docker compose run --rm kibana-setup)
+  kibana-setup:
+    build:
+      context: ..
+    image: cvelk:latest
+    container_name: cvelk-kibana-setup
+    profiles: ["watch"]
+    depends_on:
+      kib01:
+        condition: service_healthy
+    command: ["setup"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      KIBANA_HOST: http://kib01:5601
+      KIBANA_USERNAME: elastic
+      KIBANA_PASSWORD: ${ELASTIC_PASSWORD:?Set ELASTIC_PASSWORD in docker/.env}
+    restart: on-failure:5
     networks:
       - elastic
 

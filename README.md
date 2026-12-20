@@ -61,8 +61,9 @@ first update downloads every NVD record into it; later updates fetch only NVD
 changes.
 
 To run watch mode in Docker next to the stack, start the Compose `watch`
-profile. It builds the CVElk image, keeps its data in a Docker volume, and
-restarts with the stack:
+profile. It builds the CVElk image, imports the Kibana dashboard once
+(`kibana-setup`), and runs watch mode with its data in a Docker volume,
+restarting with the stack:
 
 ```bash
 cd docker && docker compose --profile watch up -d && cd ..
@@ -72,7 +73,13 @@ docker logs -f cvelk-watch
 Set `WATCH_INTERVAL` (minutes) in `docker/.env` to change the interval. The first
 update clones the CVE List V5 repository and downloads all of NVD, so expect it
 to take about half an hour without an NVD API key. `docker-compose.dev.yml` has
-the same profile for the development stack.
+the same profile for the development stack. To re-import the dashboard later,
+run `docker compose run --rm kibana-setup` in `docker/`.
+
+The image's health check reports the watch container as unhealthy when an
+update stops making progress for 30 minutes, when no update starts within the
+interval plus 5 minutes, or after three failed updates in a row
+(`docker ps` shows the status). Containers running other commands always pass.
 
 ## 📊 Data Sources
 
@@ -188,7 +195,7 @@ for local testing only.
 | `NVD_TIMEOUT` | Seconds to wait for one NVD API page | `60` |
 | `NVD_MAX_RETRIES` | Attempts per NVD API page before giving up | `8` |
 | `DATA_DIR` | Where the CVE List V5 clone, NVD cache and sync state live | `./data` |
-| `LOG_LEVEL` | Logging level | `INFO` |
+| `LOG_LEVEL` | Logging level (`DEBUG` adds one line per indexed batch; `--verbose` also sets `DEBUG`) | `INFO` |
 
 ### NVD API Key (Recommended)
 
@@ -233,14 +240,14 @@ For example, `75` means a 75% exploitation probability.
                                    │
                       ┌────────────▼────────────┐
                       │     Elasticsearch       │
-                      │        9.5.5           │
-                      │    CVE documents    │
-                      │       varies by sync          │
+                      │          9.6.0          │
+                      │      CVE documents      │
+                      │     updated by sync     │
                       └────────────┬────────────┘
                                    │
                       ┌────────────▼────────────┐
                       │        Kibana           │
-                      │        9.5.5           │
+                      │          9.6.0          │
                       │    19-Panel Dashboard   │
                       └─────────────────────────┘
 ```

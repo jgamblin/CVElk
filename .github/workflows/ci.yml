@@ -94,7 +94,7 @@ jobs:
     # Keep these image versions in step with docker/*.yml; a unit test checks it.
     services:
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"
@@ -107,7 +107,7 @@ jobs:
           --health-timeout 10s
           --health-retries 30
       kibana:
-        image: docker.elastic.co/kibana/kibana:9.5.5
+        image: docker.elastic.co/kibana/kibana:9.6.0
         env:
           ELASTICSEARCH_HOSTS: http://elasticsearch:9200
         ports:

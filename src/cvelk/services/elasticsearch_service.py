@@ -174,7 +174,7 @@ class ElasticsearchService:
         index = index_name or self.settings.elasticsearch.index_name
 
         if self.client.indices.exists(index=index):
-            logger.info(f"Index '{index}' already exists")
+            logger.debug(f"Index '{index}' already exists")
             self._update_mapping(index)
             return
 
@@ -262,9 +262,12 @@ class ElasticsearchService:
                     "_source": doc,
                 }
 
-        logger.info(f"Bulk indexing {len(cves)} CVEs to '{index}'")
+        # One line per batch at debug level: a full sync runs hundreds of them,
+        # and the sync summary already reports the totals. Failed actions are
+        # logged as warnings by _run_bulk.
+        logger.debug(f"Bulk indexing {len(cves)} CVEs to '{index}'")
         success, error_count = self._run_bulk(generate_actions(), chunk_size)
-        logger.info(f"Bulk index complete: {success} success, {error_count} errors")
+        logger.debug(f"Bulk index complete: {success} success, {error_count} errors")
         return success, error_count
 
     def bulk_delete_cves(

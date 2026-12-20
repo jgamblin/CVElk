@@ -1,5 +1,6 @@
 """Tests for CLI commands and sync orchestration."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
@@ -16,11 +17,20 @@ runner = CliRunner()
 
 
 @pytest.fixture
-def recorded_sync(monkeypatch):
+def heartbeat_path(tmp_path, monkeypatch):
+    """Point the watch-mode heartbeat at a temporary file."""
+    path = tmp_path / "heartbeat.json"
+    monkeypatch.setattr("cvelk.heartbeat.default_path", lambda: path)
+    return path
+
+
+@pytest.fixture
+def recorded_sync(monkeypatch, heartbeat_path):
     """Replace the V5 sync with a recorder and stop watch mode after one update."""
     calls: list[dict] = []
 
     async def fake_run_sync_v5(settings, **kwargs):
+        assert kwargs.pop("heartbeat") is not None
         calls.append(kwargs)
 
     def stop(_seconds):
@@ -70,6 +80,61 @@ def test_watch_sleeps_without_countdown_off_terminal(recorded_sync, monkeypatch)
     assert result.exit_code == 0, result.output
     assert sleeps == [120]
     assert "Next update in:" not in result.output
+
+
+def test_watch_records_failed_updates_in_heartbeat(monkeypatch, heartbeat_path) -> None:
+    """Failed updates are counted in the heartbeat the health check reads."""
+
+    async def failing_sync(settings, **kwargs):
+        raise RuntimeError("Elasticsearch is down")
+
+    sleeps: list[float] = []
+
+    def sleep(_seconds):
+        sleeps.append(_seconds)
+        if len(sleeps) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_run_sync_v5", failing_sync)
+    monkeypatch.setattr("time.sleep", sleep)
+    result = runner.invoke(cli.app, ["watch", "--interval", "1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Update failed: Elasticsearch is down" in result.output
+    assert json.loads(heartbeat_path.read_text())["failures"] == 3
+    unhealthy = runner.invoke(cli.app, ["healthcheck"])
+    assert unhealthy.exit_code == 1
+    assert "last 3 updates failed" in unhealthy.output
+
+
+def test_healthcheck_passes_without_watch(heartbeat_path) -> None:
+    """Containers that are not running watch mode are healthy."""
+    result = runner.invoke(cli.app, ["healthcheck"])
+
+    assert result.exit_code == 0, result.output
+    assert "not running" in result.output
+
+
+def test_healthcheck_is_hidden_from_help() -> None:
+    """The health check is for the Docker image, not a user-facing command."""
+    result = runner.invoke(cli.app, ["--help"])
+
+    assert "healthcheck" not in result.output
+
+
+def test_log_level_setting_is_honored(monkeypatch) -> None:
+    """LOG_LEVEL sets the log level unless --verbose asks for debug output."""
+    levels: list[str] = []
+    monkeypatch.setattr(cli.logger, "add", lambda _sink, level, **_kwargs: levels.append(level))
+    monkeypatch.setenv("LOG_LEVEL", "WARNING")
+    cli.get_settings.cache_clear()
+    try:
+        cli.setup_logging()
+        cli.setup_logging(verbose=True)
+    finally:
+        cli.get_settings.cache_clear()
+
+    assert levels == ["WARNING", "DEBUG"]
 
 
 class FakeES:
@@ -421,3 +486,11 @@ async def test_sync_nvd_on_empty_index_loads_everything(
     v5 = FakeV5.instances[0]
     assert v5.changed_only is False
     assert v5.ids_only is None
+
+
+def test_progress_has_no_spinner_off_terminal() -> None:
+    """Container logs get the final message without a spinner glyph in front."""
+    progress = cli._progress()
+
+    assert not cli.console.is_terminal
+    assert [type(column).__name__ for column in progress.columns] == ["TextColumn"]
