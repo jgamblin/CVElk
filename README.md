@@ -6,7 +6,7 @@
 
 A modern vulnerability intelligence platform that aggregates CVE data from multiple authoritative sources into Elasticsearch with a Kibana dashboard. **Auto-updates every 15 minutes** to keep your data fresh.
 
-![CVElk Dashboard](Images/Dashboard.png)
+![CVElk Dashboard](https://raw.githubusercontent.com/jgamblin/CVElk/main/Images/Dashboard.png)
 
 ## ✨ Features
 
@@ -266,7 +266,7 @@ make test-integration
 
 ## 📜 License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License - see [LICENSE](https://github.com/jgamblin/CVElk/blob/main/LICENSE) for details.
 
 ## 👤 Author
 

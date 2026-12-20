@@ -1,7 +1,7 @@
 [project]
 name = "cvelk"
 version = "2.0.0"
-description = "A world-class vulnerability intelligence platform that imports NVD, EPSS, and CISA KEV data into Elasticsearch"
+description = "A world-class vulnerability intelligence platform that imports CVE List V5, NVD, EPSS, CISA KEV and SSVC data into Elasticsearch"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
