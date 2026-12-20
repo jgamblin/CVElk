@@ -168,6 +168,18 @@ async def _update_nvd_cache(
     return update.changed_ids
 
 
+def _index_is_empty(es_service: ElasticsearchService, report: Reporter) -> bool:
+    """Whether the index has no documents, for example after Elasticsearch was reset.
+
+    Incremental syncs only re-index what changed since the last sync, so on an
+    empty index they must load everything instead.
+    """
+    if es_service.count() > 0:
+        return False
+    report("Index is empty; loading every CVE")
+    return True
+
+
 def _summary(result: SyncResult) -> str:
     """Describe a finished sync run."""
     details = [f"Indexed {result.indexed:,} CVEs"]
@@ -217,8 +229,8 @@ async def _run_sync_nvd(
             changed = await _update_nvd_cache(settings, nvd_cache, report, since=since)
 
             cves: Iterator[CVE]
-            if changed is None:
-                report("Re-indexing every CVE with the rebuilt NVD cache...")
+            if changed is None or _index_is_empty(es_service, report):
+                report("Re-indexing every CVE...")
                 cves = v5_service.iter_cves()
             else:
                 report(f"Re-indexing {len(changed):,} CVEs with NVD changes...")
@@ -360,12 +372,13 @@ async def _run_sync_v5(
                 report=report,
             )
 
-            # Without a checkpoint, or right after the NVD cache was built, an
-            # incremental sync falls back to a complete scan
+            # Without a checkpoint, right after the NVD cache was built, or on an
+            # empty index, an incremental sync falls back to a complete scan
             incremental = (
                 incremental
                 and nvd_changed is not None
                 and v5_service.load_sync_commit() is not None
+                and not _index_is_empty(es_service, report)
             )
             removed_ids = v5_service.removed_cve_ids() if incremental else []
 

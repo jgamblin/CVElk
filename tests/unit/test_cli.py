@@ -76,7 +76,7 @@ class FakeES:
     """Minimal Elasticsearch service for orchestration tests."""
 
     exists = True
-
+    doc_count = 100
     indexed: ClassVar[list[CVE]] = []
 
     def __init__(self, settings) -> None:
@@ -91,6 +91,9 @@ class FakeES:
 
     def index_exists(self) -> bool:
         return self.exists
+
+    def count(self) -> int:
+        return FakeES.doc_count
 
     def refresh(self) -> None:
         self.refreshed = True
@@ -189,6 +192,27 @@ async def test_incremental_sync_refreshes_enrichment(fake_services, mock_setting
     v5 = FakeV5.instances[0]
     assert v5.changed_only is True
     assert fake_services == ["refresh"]
+    assert v5.saved is True
+
+
+async def test_incremental_on_empty_index_scans_everything(
+    fake_services, mock_settings, monkeypatch
+) -> None:
+    """After Elasticsearch is reset, a checkpoint from the old index is not trusted."""
+    monkeypatch.setattr(FakeES, "doc_count", 0)
+
+    await cli._run_sync_v5(
+        mock_settings,
+        skip_nvd=True,
+        skip_epss=False,
+        skip_kev=False,
+        batch_size=10,
+        incremental=True,
+    )
+
+    v5 = FakeV5.instances[0]
+    assert v5.changed_only is False
+    assert fake_services == ["mark"]
     assert v5.saved is True
 
 
@@ -383,3 +407,17 @@ def test_search_shows_ssvc_exploitation(monkeypatch) -> None:
 
     assert result.exit_code == 0, result.output
     assert "active" in result.output
+
+
+async def test_sync_nvd_on_empty_index_loads_everything(
+    fake_services, mock_settings, nvd_update, monkeypatch
+) -> None:
+    """On an empty index sync-nvd indexes every CVE, not just the NVD changes."""
+    monkeypatch.setattr(FakeES, "doc_count", 0)
+    nvd_update(NVDUpdate(changed_ids={"CVE-2023-0005"}, fetched=1))
+
+    await cli._run_sync_nvd(mock_settings, days=None, full=False, skip_epss=True, skip_kev=True)
+
+    v5 = FakeV5.instances[0]
+    assert v5.changed_only is False
+    assert v5.ids_only is None

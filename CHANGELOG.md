@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kibana System Password** - The secure Compose stack now reads `KIBANA_SYSTEM_PASSWORD` for the `kibana_system` user, so `KIBANA_PASSWORD` is free for the CLI's own Kibana login. Rename the variable in an existing `docker/.env`.
 
 ### Fixed
+- **Incremental Syncs After an Index Reset** - If the Elasticsearch index was deleted or the stack was reset while CVElk's data directory was kept, `watch`, `sync-v5 --incremental` and `sync-nvd` re-indexed only recent changes and left the index nearly empty. They now load every CVE when the index is empty.
 - **`sync-nvd` Erasing V5 Data** - `sync-nvd` indexed bare NVD records over complete documents, which wiped SSVC fields, CVSS scores only the CNA provides, and the CNA's description. It now rebuilds each CVE from its CVE List V5 record with NVD data merged in, the same way `sync` does.
 - **Watch Logs in Containers** - Without a terminal, watch mode no longer redraws its countdown every second, which wrote about 900 updates to the container log between syncs.
 - **`cvelk setup` in Other Kibana Spaces** - Setup failed with a data view conflict when `KIBANA_SPACE_ID` named a space other than the default one and the default space already had the dashboard, because Kibana requires these IDs to be unique across spaces. Other spaces now get their own data view and dashboard IDs (`cves-data-view-<space>`, `cvelk-main-dashboard-<space>`); the default space keeps the existing IDs.
