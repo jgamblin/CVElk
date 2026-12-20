@@ -153,3 +153,13 @@ async def test_incremental_sync_with_nothing_new_changes_nothing(es, it_settings
 
     assert _ids(es) == ["CVE-2024-0001", "CVE-2024-0002", "CVE-2024-0003"]
     assert es.count() == before
+
+
+async def test_incremental_sync_reloads_an_emptied_index(es, it_settings, upstream) -> None:
+    """If Elasticsearch loses the index, the next incremental sync loads everything again."""
+    await _sync(it_settings, incremental=False)
+    es.client.indices.delete(index=it_settings.elasticsearch.index_name)
+
+    await _sync(it_settings, incremental=True)
+
+    assert _ids(es) == ["CVE-2024-0001", "CVE-2024-0002", "CVE-2024-0003"]
