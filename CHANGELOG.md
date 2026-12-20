@@ -43,6 +43,7 @@ First tagged release of the v2 rewrite. If you ran CVElk from `main` before this
 - **Python 3.15 Image** - The Docker image runs on Python 3.15, and CI tests Python 3.11 through 3.14.
 - **NVD Rate Limits** - Configured rate limits now control the NVD client, with API-key defaults preserved.
 - **Incremental V5 Sync** - Watch mode can process only CVE files changed since the last successful repository sync.
+- **EPSS Feed Host** - The default `EPSS_URL` is now `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz`, where the FIRST EPSS daily feed is published. The old `epss.cyentia.com` address only redirects there. Set `EPSS_URL` yourself only if you mirror the feed.
 - **EPSS Units** - Dashboard thresholds and documentation now use the stored 0-100 percentage scale.
 - **Dashboard Refresh** - Kibana 9 severity-aware palettes and priority-risk filtering improve analyst triage.
 - **Unscored CVEs** - CVEs without a CVSS score are indexed with a null `baseScore` and `baseSeverity` instead of `0.0`/`NONE`, and the `cvssVersion` runtime field reports them as `Unscored`. Re-run `cvelk sync` to update existing documents.

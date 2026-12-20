@@ -89,7 +89,7 @@ CVElk aggregates vulnerability data from four authoritative sources:
 |--------|-------------|---------|------------------|
 | [CVE List V5](https://github.com/CVEProject/cvelistV5) | Official CVE Project repository - primary source for CVE records | ~387,000 CVEs | **Every 7 minutes** |
 | [NVD](https://nvd.nist.gov/) | NIST National Vulnerability Database - CVSS scores, CWEs, references | ~320,000 CVEs | Real-time API |
-| [EPSS](https://www.first.org/epss/) | Exploit Prediction Scoring System - probability of exploitation | ~369,000 scores | **Daily** |
+| [EPSS](https://www.first.org/epss/) | Exploit Prediction Scoring System - probability of exploitation | ~430,000 scores | **Daily** |
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Known Exploited Vulnerabilities - actively exploited CVEs | ~1,700 CVEs | As needed |
 
 > **Note**: The CVE List V5 is the authoritative source maintained by the CVE Project and updates every 7 minutes. CVElk's `watch` command syncs every 15 minutes by default to capture all updates.
