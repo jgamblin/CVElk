@@ -143,6 +143,40 @@ services:
       timeout: 10s
       retries: 120
 
+  # Keeps the index up to date (opt in: docker compose --profile watch up -d)
+  watch:
+    build:
+      context: ..
+    image: cvelk:latest
+    container_name: cvelk-watch
+    profiles: ["watch"]
+    depends_on:
+      es01:
+        condition: service_healthy
+    command: ["watch", "--interval", "${WATCH_INTERVAL:-15}"]
+    # Settings such as NVD_API_KEY and LOG_LEVEL come from docker/.env; the
+    # values below point the CLI at this stack from inside the container.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ELASTICSEARCH_HOST: https://es01:9200
+      ELASTICSEARCH_USERNAME: elastic
+      ELASTICSEARCH_PASSWORD: ${ELASTIC_PASSWORD:?Set ELASTIC_PASSWORD in docker/.env}
+      ELASTICSEARCH_VERIFY_CERTS: "true"
+      ELASTICSEARCH_CA_CERTS: /app/certs/ca/ca.crt
+      DATA_DIR: /app/data
+      CVE_LIST_V5_LOCAL_PATH: /app/data/cvelistV5
+    # The certificates are readable by the root group only
+    group_add:
+      - "0"
+    volumes:
+      - certs:/app/certs:ro
+      - cvelkdata:/app/data
+    restart: unless-stopped
+    networks:
+      - elastic
+
 networks:
   elastic:
     driver: bridge
@@ -153,4 +187,6 @@ volumes:
   esdata01:
     driver: local
   kibanadata:
+    driver: local
+  cvelkdata:
     driver: local

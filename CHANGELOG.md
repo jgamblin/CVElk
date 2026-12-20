@@ -8,12 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
+- **Watch Service in Docker Compose** - Both Compose files have an opt-in `watch` profile (`docker compose --profile watch up -d`) that runs `cvelk watch` next to the stack, with its data in a Docker volume. `WATCH_INTERVAL` sets the interval in minutes.
 - **SSVC Fields** - CISA's SSVC decision points from the CVE List V5 ADP container are indexed as `ssvcExploitation` (none, poc, active), `ssvcAutomatable` (yes, no) and `ssvcTechnicalImpact` (partial, total), with `ssvcRole`, `ssvcVersion` and `ssvcTimestamp`. CISA's decision is preferred when a CNA also publishes one. The dashboard gains three SSVC panels and `cvelk search` shows the exploitation status. Re-run `cvelk sync` (or `cvelk sync-v5`) to fill the fields on existing documents, and `cvelk setup` to import the new panels.
 - **Mapping Updates for Existing Indexes** - Syncs add fields introduced since an index was created to its mapping, so new fields get their intended types instead of dynamic `text` mappings.
 - **Integration Tests** - CI now runs tests against real Elasticsearch and Kibana 9.5.5: the index mapping, bulk indexing, updates and deletes, KEV cleanup, a full and an incremental `sync` from a local CVE List V5 repository, and `cvelk setup`. Run them locally with `make test-integration`.
-- **NVD Cache** - NVD records are kept in `nvd-cache.sqlite3` in the data directory. The first NVD-enriched sync downloads every record and resumes where it stopped if interrupted; later syncs fetch only records modified since the previous one and re-index those CVEs. `sync` and `watch --no-skip-nvd` no longer re-download all of NVD or hold it in memory, and watch mode stays incremental with NVD enabled.
 
 ### Changed
+- **NVD in Watch Mode** - `cvelk watch` now includes NVD enrichment by default; use `--skip-nvd` to turn it off. Updates fetch only NVD changes, so this costs one or two NVD requests per update once the NVD cache exists.
+- **`sync-nvd` Uses the NVD Cache** - `cvelk sync-nvd` updates the NVD cache and re-indexes the CVEs whose NVD record changed since the last update, instead of the last 7 days. `--days N` also re-checks changes from the last N days, and `--full` re-downloads all of NVD and re-indexes every CVE. It needs the CVE List V5 repository, which it clones or updates.
 - **NVD Scores** - NVD's own (Primary) CVSS scores and CWE are preferred over the CNA's (Secondary) ones when NVD lists both.
 - **NVD Retries** - HTTP 403 rate-limit responses are retried, and each page gets up to `NVD_MAX_RETRIES` attempts (default 8) with longer backoff. The default `NVD_TIMEOUT` is now 60 seconds.
 - **Elastic Stack 9.5.5** - Updated Elasticsearch and Kibana development and production deployments.
@@ -27,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kibana System Password** - The secure Compose stack now reads `KIBANA_SYSTEM_PASSWORD` for the `kibana_system` user, so `KIBANA_PASSWORD` is free for the CLI's own Kibana login. Rename the variable in an existing `docker/.env`.
 
 ### Fixed
+- **`sync-nvd` Erasing V5 Data** - `sync-nvd` indexed bare NVD records over complete documents, which wiped SSVC fields, CVSS scores only the CNA provides, and the CNA's description. It now rebuilds each CVE from its CVE List V5 record with NVD data merged in, the same way `sync` does.
+- **Watch Logs in Containers** - Without a terminal, watch mode no longer redraws its countdown every second, which wrote about 900 updates to the container log between syncs.
 - **`cvelk setup` in Other Kibana Spaces** - Setup failed with a data view conflict when `KIBANA_SPACE_ID` named a space other than the default one and the default space already had the dashboard, because Kibana requires these IDs to be unique across spaces. Other spaces now get their own data view and dashboard IDs (`cves-data-view-<space>`, `cvelk-main-dashboard-<space>`); the default space keeps the existing IDs.
 - **Deleted V5 Records Left in the Index** - When an incremental sync saw a deleted record and a new, similar one, git reported them as a rename, so the deleted CVE was never removed from the index. Changes are now listed without rename detection.
 - **`sync-nvd --days` Over 120** - Longer ranges are split into the 120-day windows the NVD API accepts instead of failing.

@@ -1,6 +1,6 @@
 """Tests for CLI commands and sync orchestration."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
 import pytest
@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from cvelk import cli
 from cvelk.models.cve import CVE
-from cvelk.sync import NVDUpdate, SyncPipeline
+from cvelk.sync import NVD_CHECKPOINT_KEY, NVDUpdate, SyncPipeline
 from cvelk.utils.nvd_cache import NVDCache
 from cvelk.utils.sync_state import SyncState
 
@@ -31,14 +31,14 @@ def recorded_sync(monkeypatch):
     return calls
 
 
-def test_watch_defaults_to_incremental_v5_only(recorded_sync) -> None:
-    """By default watch skips NVD and syncs incrementally."""
+def test_watch_defaults_to_incremental_with_nvd(recorded_sync) -> None:
+    """By default watch includes NVD and syncs incrementally."""
     result = runner.invoke(cli.app, ["watch", "--interval", "1"])
 
     assert result.exit_code == 0, result.output
     assert recorded_sync == [
         {
-            "skip_nvd": True,
+            "skip_nvd": False,
             "skip_epss": False,
             "skip_kev": False,
             "batch_size": 1000,
@@ -47,19 +47,37 @@ def test_watch_defaults_to_incremental_v5_only(recorded_sync) -> None:
     ]
 
 
-def test_watch_no_skip_nvd_enables_nvd(recorded_sync) -> None:
-    """--no-skip-nvd turns NVD enrichment on and stays incremental."""
-    result = runner.invoke(cli.app, ["watch", "--no-skip-nvd", "--interval", "1"])
+def test_watch_skip_nvd_disables_nvd(recorded_sync) -> None:
+    """--skip-nvd turns NVD enrichment off and stays incremental."""
+    result = runner.invoke(cli.app, ["watch", "--skip-nvd", "--interval", "1"])
 
     assert result.exit_code == 0, result.output
-    assert recorded_sync[0]["skip_nvd"] is False
+    assert recorded_sync[0]["skip_nvd"] is True
     assert recorded_sync[0]["incremental"] is True
+
+
+def test_watch_sleeps_without_countdown_off_terminal(recorded_sync, monkeypatch) -> None:
+    """Without a terminal watch sleeps the whole interval instead of redrawing a countdown."""
+    sleeps: list[float] = []
+
+    def stop(seconds):
+        sleeps.append(seconds)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("time.sleep", stop)
+    result = runner.invoke(cli.app, ["watch", "--interval", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert sleeps == [120]
+    assert "Next update in:" not in result.output
 
 
 class FakeES:
     """Minimal Elasticsearch service for orchestration tests."""
 
     exists = True
+
+    indexed: ClassVar[list[CVE]] = []
 
     def __init__(self, settings) -> None:
         self.closed = False
@@ -78,6 +96,7 @@ class FakeES:
         self.refreshed = True
 
     def bulk_index_cves(self, cves):
+        FakeES.indexed.extend(cves)
         return len(cves), 0
 
     def bulk_delete_cves(self, cve_ids):
@@ -100,6 +119,7 @@ class FakeV5:
         self.commit: str | None = "abc123"
         self.changed_only: bool | None = None
         self.also_ids: set[str] = set()
+        self.ids_only: set[str] | None = None
         self.saved = False
         FakeV5.instances.append(self)
 
@@ -121,6 +141,12 @@ class FakeV5:
         now = datetime(2024, 1, 1, tzinfo=UTC)
         yield CVE(cve_id="CVE-2024-0001", published=now, last_modified=now, description="x")
 
+    def iter_cves_for_ids(self, cve_ids):
+        self.ids_only = set(cve_ids)
+        now = datetime(2024, 1, 1, tzinfo=UTC)
+        for cve_id in sorted(self.ids_only):
+            yield CVE(cve_id=cve_id, published=now, last_modified=now, description="v5")
+
     def save_sync_commit(self) -> bool:
         self.saved = True
         return True
@@ -131,6 +157,7 @@ def fake_services(monkeypatch, mock_settings, tmp_path):
     """Swap in fake services and record which enrichment step ran."""
     mock_settings.data_dir = tmp_path
     FakeV5.instances.clear()
+    FakeES.indexed.clear()
     steps: list[str] = []
 
     async def no_enrichment(*_args):
@@ -190,7 +217,9 @@ def nvd_update(monkeypatch):
     calls: list[NVDCache] = []
 
     def set_result(update: NVDUpdate) -> list[NVDCache]:
-        async def fake_update(_nvd_service, cache, _report):
+        async def fake_update(_nvd_service, cache, _report, since=None):
+            cache.since = since
+            cache.checkpoint_seen = cache.get_meta(NVD_CHECKPOINT_KEY)
             calls.append(cache)
             return update
 
@@ -276,6 +305,61 @@ def test_stats_explains_missing_index(monkeypatch) -> None:
 
     assert result.exit_code == 1
     assert "does not exist yet" in result.output
+
+
+async def test_sync_nvd_rebuilds_changed_cves_from_v5(
+    fake_services, mock_settings, nvd_update
+) -> None:
+    """sync-nvd re-indexes only CVEs whose NVD record changed, built from their V5 record."""
+    nvd_record = CVE(
+        cve_id="CVE-2023-0005",
+        published=datetime(2023, 1, 1, tzinfo=UTC),
+        last_modified=datetime(2023, 1, 1, tzinfo=UTC),
+        description="nvd",
+        vuln_status="Analyzed",
+    )
+    with NVDCache(mock_settings.data_dir / "nvd-cache.sqlite3") as cache:
+        cache.store([nvd_record])
+    calls = nvd_update(NVDUpdate(changed_ids={"CVE-2023-0005"}, fetched=1))
+
+    await cli._run_sync_nvd(mock_settings, days=None, full=False, skip_epss=True, skip_kev=True)
+
+    v5 = FakeV5.instances[0]
+    assert v5.ids_only == {"CVE-2023-0005"}
+    assert v5.changed_only is None  # never scanned the whole repository
+    assert v5.saved is False  # V5 changes are left for the next sync or watch update
+    assert calls[0].since is None
+    [doc] = FakeES.indexed
+    assert doc.description == "v5"
+    assert doc.vuln_status == "Analyzed"
+
+
+async def test_sync_nvd_days_widens_the_fetch(fake_services, mock_settings, nvd_update) -> None:
+    """--days asks the cache update for changes from that far back."""
+    calls = nvd_update(NVDUpdate(changed_ids=set()))
+    before = datetime.now(UTC)
+
+    await cli._run_sync_nvd(mock_settings, days=30, full=False, skip_epss=True, skip_kev=True)
+
+    since = calls[0].since
+    assert since is not None
+    assert before - timedelta(days=30) <= since <= datetime.now(UTC) - timedelta(days=30)
+
+
+async def test_sync_nvd_full_rebuilds_cache_and_index(
+    fake_services, mock_settings, nvd_update
+) -> None:
+    """--full clears the checkpoint first, then re-indexes every CVE."""
+    with NVDCache(mock_settings.data_dir / "nvd-cache.sqlite3") as cache:
+        cache.store([], {NVD_CHECKPOINT_KEY: "2026-12-01T00:00:00+00:00"})
+    calls = nvd_update(NVDUpdate(changed_ids=None, fetched=3))
+
+    await cli._run_sync_nvd(mock_settings, days=None, full=True, skip_epss=True, skip_kev=True)
+
+    assert calls[0].checkpoint_seen is None
+    v5 = FakeV5.instances[0]
+    assert v5.changed_only is False
+    assert v5.ids_only is None
 
 
 def test_search_shows_ssvc_exploitation(monkeypatch) -> None:

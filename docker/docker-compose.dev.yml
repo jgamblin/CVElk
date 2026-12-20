@@ -52,10 +52,34 @@ services:
       timeout: 5s
       retries: 30
 
+  # Keeps the index up to date (opt in: docker compose --profile watch up -d)
+  watch:
+    build:
+      context: ..
+    image: cvelk:latest
+    container_name: cvelk-watch-dev
+    profiles: ["watch"]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    command: ["watch", "--interval", "${WATCH_INTERVAL:-15}"]
+    environment:
+      - ELASTICSEARCH_HOST=http://elasticsearch:9200
+      - DATA_DIR=/app/data
+      - CVE_LIST_V5_LOCAL_PATH=/app/data/cvelistV5
+      - NVD_API_KEY
+    volumes:
+      - cvelkdata-dev:/app/data
+    restart: unless-stopped
+    networks:
+      - elastic-dev
+
 networks:
   elastic-dev:
     driver: bridge
 
 volumes:
   esdata-dev:
+    driver: local
+  cvelkdata-dev:
     driver: local

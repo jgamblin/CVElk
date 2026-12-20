@@ -5,7 +5,7 @@ A modern CLI built with Typer for managing CVE data in Elasticsearch.
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -17,6 +17,8 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from cvelk.config import Settings
     from cvelk.models.cve import CVE
 
@@ -30,7 +32,7 @@ from cvelk.services import (
     KibanaService,
     NVDService,
 )
-from cvelk.sync import Reporter, SyncPipeline, SyncResult, update_nvd_cache
+from cvelk.sync import Reporter, SyncPipeline, SyncResult, reset_nvd_cache, update_nvd_cache
 from cvelk.utils.nvd_cache import CACHE_FILENAME, NVDCache
 
 # Create Typer app
@@ -138,14 +140,21 @@ async def _update_nvd_cache(
     settings: "Settings",
     cache: NVDCache,
     report: Reporter,
+    since: datetime | None = None,
 ) -> set[str] | None:
     """Bring the NVD cache up to date.
+
+    Args:
+        settings: Application settings.
+        cache: Cache to update.
+        report: Progress callback.
+        since: Also fetch records modified after this time.
 
     Returns:
         IDs of CVEs whose NVD record changed, or None when the cache was just
         built and every CVE needs NVD data.
     """
-    update = await update_nvd_cache(NVDService(settings), cache, report)
+    update = await update_nvd_cache(NVDService(settings), cache, report, since=since)
     if update.complete:
         report(
             f"[green]✓[/] NVD cache up to date ({update.fetched:,} records fetched, "
@@ -178,7 +187,11 @@ async def _run_sync_nvd(
     skip_kev: bool,
     batch_size: int = 1000,
 ) -> None:
-    """Execute the NVD sync operation."""
+    """Update the NVD cache and re-index the CVEs whose NVD record changed.
+
+    Documents are rebuilt from their CVE List V5 record with NVD data merged in,
+    the same way ``sync`` builds them, so V5-only fields such as SSVC survive.
+    """
     with _progress() as progress:
         task = progress.add_task("Starting...", total=None)
 
@@ -186,31 +199,43 @@ async def _run_sync_nvd(
             progress.update(task, description=message)
 
         es_service = _connect_elasticsearch(settings, report)
+        nvd_cache = NVDCache(settings.data_dir / CACHE_FILENAME)
         try:
+            v5_service = CVEListV5Service(settings)
+            report("Cloning/updating CVE List V5 repository...")
+            if not v5_service.clone_or_update():
+                console.print("[red]✗[/] Failed to clone/update CVE List V5 repository")
+                raise typer.Exit(1)
+
             epss_service, kev_service = await _load_enrichment(
                 settings, skip_epss, skip_kev, report
             )
 
-            nvd_service = NVDService(settings)
-            cves: AsyncIterator[CVE]
             if full:
-                report("Fetching ALL CVEs (this will take a while)...")
-                cves = nvd_service.fetch_all()
+                reset_nvd_cache(nvd_cache)
+            since = datetime.now(UTC) - timedelta(days=days) if days else None
+            changed = await _update_nvd_cache(settings, nvd_cache, report, since=since)
+
+            cves: Iterator[CVE]
+            if changed is None:
+                report("Re-indexing every CVE with the rebuilt NVD cache...")
+                cves = v5_service.iter_cves()
             else:
-                sync_days = days or 7
-                report(f"Fetching CVEs from last {sync_days} days...")
-                cves = nvd_service.fetch_recent(days=sync_days)
+                report(f"Re-indexing {len(changed):,} CVEs with NVD changes...")
+                cves = v5_service.iter_cves_for_ids(changed)
 
             pipeline = SyncPipeline(
                 es_service,
                 epss_service=epss_service,
                 kev_service=kev_service,
+                nvd_cache=nvd_cache,
                 batch_size=batch_size,
                 report=report,
             )
             result = await pipeline.run(cves)
             es_service.refresh()
         finally:
+            nvd_cache.close()
             es_service.close()
 
         report(_summary(result))
@@ -223,7 +248,7 @@ def sync_nvd(
         typer.Option(
             "--days",
             "-d",
-            help="Only sync CVEs modified in the last N days.",
+            help="Also re-fetch and re-index CVEs NVD modified in the last N days.",
         ),
     ] = None,
     full: Annotated[
@@ -231,7 +256,7 @@ def sync_nvd(
         typer.Option(
             "--full",
             "-f",
-            help="Perform a full sync of all CVE data.",
+            help="Re-download every NVD record and re-index all CVEs.",
         ),
     ] = False,
     skip_epss: Annotated[
@@ -257,14 +282,16 @@ def sync_nvd(
         ),
     ] = 1000,
 ) -> None:
-    """Sync CVE data from NVD API to Elasticsearch.
+    """Refresh NVD data (CVSS, CWE, status) without a full sync.
 
-    By default, syncs CVEs from the last 7 days.
-    Use --days to specify a different time range.
-    Use --full for a complete sync (can take hours).
+    Fetches NVD records modified since the last NVD update into the local NVD
+    cache, then re-indexes those CVEs from the CVE List V5 repository with the
+    new NVD data merged in. The first run downloads every NVD record.
 
-    Note: For a complete sync from the authoritative CVE source,
-    use 'cvelk sync' which uses the CVE List V5 repository.
+    Examples:
+        cvelk sync-nvd                # NVD changes since the last update
+        cvelk sync-nvd --days 30      # Also re-check the last 30 days
+        cvelk sync-nvd --full         # Re-download all of NVD and re-index
     """
     settings = get_settings()
     console.print(Panel.fit("[bold blue]CVElk NVD Sync[/]", border_style="blue"))
@@ -716,9 +743,9 @@ def watch(
         bool,
         typer.Option(
             "--skip-nvd/--no-skip-nvd",
-            help="Skip NVD data enrichment (faster updates). Use --no-skip-nvd to include it.",
+            help="Skip NVD data enrichment (CVSS, CWE and status from NVD).",
         ),
-    ] = True,
+    ] = False,
     skip_epss: Annotated[
         bool,
         typer.Option(
@@ -737,9 +764,10 @@ def watch(
     """Watch for CVE updates and sync automatically.
 
     Runs continuous updates at the specified interval (default: 15 minutes).
-    By default, skips NVD enrichment. With --no-skip-nvd, the first update
-    downloads every NVD record into a local cache (a one-time wait of up to a
-    few hours without an API key); later updates fetch only NVD changes.
+    Each update re-indexes CVEs whose CVE List V5 or NVD record changed. The
+    first update with NVD enabled downloads every NVD record into a local
+    cache (about half an hour without an API key, unless 'cvelk sync' already
+    did); later updates fetch only NVD changes.
 
     The CVE List V5 repository updates every 7 minutes, so a 15-minute
     interval ensures you catch all updates with minimal load.
@@ -748,7 +776,7 @@ def watch(
         cvelk watch                    # Update every 15 minutes
         cvelk watch --interval 30      # Update every 30 minutes
         cvelk watch --interval 5       # Update every 5 minutes
-        cvelk watch --no-skip-nvd      # Include NVD enrichment
+        cvelk watch --skip-nvd         # Skip NVD enrichment
     """
     import time  # noqa: PLC0415
     from datetime import datetime  # noqa: PLC0415
@@ -784,14 +812,17 @@ def watch(
             console.print(f"[red]✗[/] Update failed: {e}")
             console.print(f"[yellow]Will retry in {interval} minutes.[/]")
 
-        # Sleep for the interval
+        # Sleep for the interval, with a countdown only on a terminal (not in
+        # container logs, where each redraw would be written out)
         try:
-            for remaining in range(interval * 60, 0, -1):
-                mins, secs = divmod(remaining, 60)
-                timer = f"Next update in: {mins:02d}:{secs:02d}"
-                console.print(f"\r{timer}", end="")
-                time.sleep(1)
-            console.print("\r" + " " * 30 + "\r", end="")  # Clear the line
+            if console.is_terminal:
+                for remaining in range(interval * 60, 0, -1):
+                    mins, secs = divmod(remaining, 60)
+                    console.print(f"\rNext update in: {mins:02d}:{secs:02d}", end="")
+                    time.sleep(1)
+                console.print("\r" + " " * 30 + "\r", end="")  # Clear the line
+            else:
+                time.sleep(interval * 60)
         except KeyboardInterrupt:
             console.print("\n\n[yellow]Watch mode stopped by user.[/]")
             raise typer.Exit(0) from None

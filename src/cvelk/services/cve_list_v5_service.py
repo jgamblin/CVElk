@@ -371,6 +371,17 @@ class CVEListV5Service:
             if cve:
                 yield cve
 
+    def iter_cves_for_ids(self, cve_ids: Iterable[str]) -> Generator[CVE, None, None]:
+        """Parse the records for specific CVE IDs.
+
+        IDs without a record in the repository, or outside the years filter,
+        are skipped.
+        """
+        for file_path in self._files_for_ids(cve_ids):
+            cve = self.parse_cve_file(file_path)
+            if cve:
+                yield cve
+
     def get_stats(self) -> dict[str, Any]:
         """Get statistics about the CVE List V5 repository.
 
