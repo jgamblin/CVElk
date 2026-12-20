@@ -67,6 +67,20 @@ async def test_setup_in_default_space_keeps_ids(kibana, mock_settings) -> None:
     assert b"cves-data-view-" not in _uploaded_ndjson(kibana)
 
 
+async def test_dashboard_url_uses_public_url(kibana, mock_settings) -> None:
+    """The printed link uses KIBANA_PUBLIC_URL while API calls keep KIBANA_HOST."""
+    mock_settings.kibana.host = "http://kib01:5601"
+    mock_settings.kibana.public_url = "http://localhost:5601/"
+    mock_settings.kibana.space_id = "team"
+
+    result = await KibanaService(mock_settings).setup_cvelk_dashboard(DASHBOARD)
+
+    assert {r.url.host for r in kibana} == {"kib01"}
+    assert result["dashboard_url"] == (
+        "http://localhost:5601/s/team/app/dashboards#/view/cvelk-main-dashboard-team"
+    )
+
+
 async def test_setup_in_other_space_uses_space_ids(kibana, mock_settings) -> None:
     """Other spaces get their own data view and dashboard IDs, used consistently."""
     mock_settings.kibana.space_id = "team"

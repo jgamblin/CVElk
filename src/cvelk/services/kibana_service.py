@@ -37,6 +37,8 @@ class KibanaService:
         """
         self.settings = settings
         self.base_url = settings.kibana.host.rstrip("/")
+        # Links printed for the user; the API keeps using KIBANA_HOST
+        self.public_url = (settings.kibana.public_url or settings.kibana.host).rstrip("/")
         self._headers = {
             "kbn-xsrf": "true",
             "Content-Type": "application/json",
@@ -60,19 +62,21 @@ class KibanaService:
             return f"{base_id}-{space}"
         return base_id
 
-    def _url(self, path: str) -> str:
+    def _url(self, path: str, base: str | None = None) -> str:
         """Build full URL for Kibana API endpoint.
 
         Args:
             path: API path.
+            base: Kibana address to use instead of KIBANA_HOST.
 
         Returns:
             Full URL.
         """
+        base = base or self.base_url
         space = self.settings.kibana.space_id
         if space and space != "default":
-            return f"{self.base_url}/s/{space}{path}"
-        return f"{self.base_url}{path}"
+            return f"{base}/s/{space}{path}"
+        return f"{base}{path}"
 
     async def ping(self) -> bool:
         """Check if Kibana is reachable.
@@ -333,9 +337,9 @@ if (doc.containsKey('cvssV4BaseScore') && doc['cvssV4BaseScore'].size() > 0) {
             dashboard_id: Dashboard ID.
 
         Returns:
-            Dashboard URL.
+            Dashboard URL, on KIBANA_PUBLIC_URL when that is set.
         """
-        return self._url(f"/app/dashboards#/view/{dashboard_id}")
+        return self._url(f"/app/dashboards#/view/{dashboard_id}", base=self.public_url)
 
     async def set_default_dashboard(self, dashboard_id: str) -> bool:
         """Set a dashboard as the default landing page.
