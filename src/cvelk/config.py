@@ -102,6 +102,13 @@ class KibanaSettings(_SectionSettings):
         default="default",
         description="Kibana space ID",
     )
+    public_url: str | None = Field(
+        default=None,
+        description=(
+            "Kibana URL for links shown to users, when KIBANA_HOST is an address "
+            "only reachable from inside a container network (defaults to KIBANA_HOST)"
+        ),
+    )
 
 
 class NVDSettings(_SectionSettings):

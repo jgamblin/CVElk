@@ -191,6 +191,7 @@ for local testing only.
 |----------|-------------|---------|
 | `ELASTICSEARCH_HOST` | Elasticsearch URL | `http://localhost:9200` |
 | `KIBANA_HOST` | Kibana URL | `http://localhost:5601` |
+| `KIBANA_PUBLIC_URL` | Kibana URL for the dashboard link `cvelk setup` prints, when `KIBANA_HOST` only works inside a container network | `KIBANA_HOST` |
 | `NVD_API_KEY` | NVD API key (higher NVD rate limit) | - |
 | `NVD_TIMEOUT` | Seconds to wait for one NVD API page | `60` |
 | `NVD_MAX_RETRIES` | Attempts per NVD API page before giving up | `8` |
