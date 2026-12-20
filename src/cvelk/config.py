@@ -163,7 +163,7 @@ class EPSSSettings(_SectionSettings):
     model_config = SettingsConfigDict(env_prefix="EPSS_")
 
     url: str = Field(
-        default="https://epss.cyentia.com/epss_scores-current.csv.gz",
+        default="https://epss.empiricalsecurity.com/epss_scores-current.csv.gz",
         description="URL for EPSS scores CSV file",
     )
     timeout: int = Field(

@@ -4,6 +4,7 @@ Fetches EPSS scores from the FIRST.org EPSS API/data feed.
 EPSS provides probability scores for CVE exploitation within 30 days.
 
 Data source: https://www.first.org/epss/
+Daily feed: https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
 """
 
 import contextlib

@@ -2,7 +2,7 @@
 
 from pydantic import SecretStr
 
-from cvelk.config import NVDSettings, Settings
+from cvelk.config import EPSSSettings, NVDSettings, Settings
 
 
 def test_nvd_rate_limit_defaults_to_unauthenticated_limit() -> None:
@@ -60,3 +60,11 @@ def test_environment_overrides_dotenv(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ELASTICSEARCH_HOST", "https://env.example:9200")
 
     assert Settings().elasticsearch.host == "https://env.example:9200"
+
+
+def test_epss_url_defaults_to_current_feed_host(monkeypatch) -> None:
+    monkeypatch.delenv("EPSS_URL", raising=False)
+
+    url = EPSSSettings(_env_file=None).url
+
+    assert url == "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
