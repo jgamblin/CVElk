@@ -29,11 +29,12 @@ cd docker && docker compose up -d && cd ..
 ln -s docker/.env .env
 docker cp cvelk-es01:/usr/share/elasticsearch/config/certs/ca/ca.crt docker/certs/ca.crt
 
-# 2. Sync CVE data (the first run downloads every NVD record; later runs fetch only changes)
-python -m cvelk sync
+# 2. Install the CLI and sync CVE data (the first run downloads every NVD record; later runs fetch only changes)
+pip install .
+cvelk sync
 
-# 3. Setup the dashboard
-python -m cvelk setup
+# 3. Set up the dashboard
+cvelk setup
 
 # 4. Open the dashboard
 open http://localhost:5601/app/dashboards#/view/cvelk-main-dashboard

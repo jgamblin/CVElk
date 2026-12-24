@@ -169,12 +169,14 @@ CVElk/
 
 ## Release Process
 
-Releases are automated via GitHub Actions when a new tag is pushed:
+Releases are automated via GitHub Actions when a GitHub release is published:
 
 1. Update version in `src/cvelk/__init__.py` and `pyproject.toml`
 2. Update CHANGELOG.md
-3. Create a GitHub release with the new tag
-4. CI automatically builds and publishes to PyPI and GHCR
+3. Create a GitHub release with the tag `vX.Y.Z` matching that version
+4. CI pushes the Docker image to GHCR (`ghcr.io/jgamblin/cvelk`) and attaches the wheel and sdist to the release
+
+CVElk is not published to PyPI.
 
 ## Getting Help
 

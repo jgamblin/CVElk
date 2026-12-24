@@ -127,5 +127,3 @@ stats:
 
 ci: lint type-check test
 
-release: clean build
-	twine upload dist/*

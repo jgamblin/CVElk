@@ -45,8 +45,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      # The package is built from pyproject.toml, so a tag that names another
-      # version would publish under the wrong number
+      # The image and packages are built from pyproject.toml, so a tag that
+      # names another version would ship under the wrong number
       - name: Check the release matches the package version
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -70,25 +70,6 @@ jobs:
         with:
           name: dist
           path: dist/
-
-  publish-pypi:
-    name: Publish to PyPI
-    runs-on: ubuntu-latest
-    needs: build
-    environment: pypi
-    permissions:
-      id-token: write
-    steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: dist
-          path: dist/
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true
 
   publish-docker:
     name: Publish Docker Image
@@ -134,27 +115,34 @@ jobs:
   create-release-notes:
     name: Update Release Notes
     runs-on: ubuntu-latest
-    needs: [publish-pypi, publish-docker]
+    needs: [build, publish-docker]
     if: github.event_name == 'release'
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
 
-      - name: Update release with package links
+      # CVElk is not published to PyPI; the wheel and sdist are attached to
+      # the GitHub release instead
+      - name: Attach packages and installation notes
         uses: softprops/action-gh-release@v3
         with:
+          files: dist/*
           append_body: true
           body: |
 
             ## Installation
 
-            **PyPI:**
-            ```bash
-            pip install cvelk==${{ needs.build.outputs.version }}
-            ```
-
             **Docker:**
             ```bash
             docker pull ghcr.io/${{ github.repository }}:${{ needs.build.outputs.version }}
+            ```
+
+            **CLI from source:**
+            ```bash
+            pip install "git+https://github.com/${{ github.repository }}@v${{ needs.build.outputs.version }}"
             ```
