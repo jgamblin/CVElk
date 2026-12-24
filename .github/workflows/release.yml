@@ -126,6 +126,11 @@ jobs:
           name: dist
           path: dist/
 
+      # Image names must be lowercase, and github.repository is jgamblin/CVElk
+      - name: Get image name
+        id: image
+        run: printf 'name=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       # CVElk is not published to PyPI; the wheel and sdist are attached to
       # the GitHub release instead
       - name: Attach packages and installation notes
@@ -139,7 +144,7 @@ jobs:
 
             **Docker:**
             ```bash
-            docker pull ghcr.io/${{ github.repository }}:${{ needs.build.outputs.version }}
+            docker pull ${{ steps.image.outputs.name }}:${{ needs.build.outputs.version }}
             ```
 
             **CLI from source:**
