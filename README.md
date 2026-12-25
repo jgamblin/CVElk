@@ -62,7 +62,8 @@ first update downloads every NVD record into it; later updates fetch only NVD
 changes.
 
 To run watch mode in Docker next to the stack, start the Compose `watch`
-profile. It builds the CVElk image, imports the Kibana dashboard once
+profile. It pulls the CVElk image from the GitHub Container Registry
+(`ghcr.io/jgamblin/cvelk`), imports the Kibana dashboard once
 (`kibana-setup`), and runs watch mode with its data in a Docker volume,
 restarting with the stack:
 
@@ -71,10 +72,15 @@ cd docker && docker compose --profile watch up -d && cd ..
 docker logs -f cvelk-watch
 ```
 
+The stack runs the `2.0` tag, which moves to each 2.0.x patch release; run
+`docker compose --profile watch pull` in `docker/` to update, then `up -d` again.
+Set `CVELK_IMAGE` in `docker/.env` to pin a release such as
+`ghcr.io/jgamblin/cvelk:2.0.0` or to run a local build. The development stack
+in `docker-compose.dev.yml` builds the image from source instead.
+
 Set `WATCH_INTERVAL` (minutes) in `docker/.env` to change the interval. The first
 update clones the CVE List V5 repository and downloads all of NVD, so expect it
-to take about half an hour without an NVD API key. `docker-compose.dev.yml` has
-the same profile for the development stack. To re-import the dashboard later,
+to take about half an hour without an NVD API key. To re-import the dashboard later,
 run `docker compose run --rm kibana-setup` in `docker/`.
 
 The image's health check reports the watch container as unhealthy when an

@@ -144,10 +144,10 @@ services:
       retries: 120
 
   # Keeps the index up to date (opt in: docker compose --profile watch up -d)
+  # Runs the published image (https://github.com/jgamblin/CVElk/pkgs/container/cvelk).
+  # Set CVELK_IMAGE in docker/.env to run another tag or a local build.
   watch:
-    build:
-      context: ..
-    image: cvelk:latest
+    image: ${CVELK_IMAGE:-ghcr.io/jgamblin/cvelk:2.0}
     container_name: cvelk-watch
     profiles: ["watch"]
     depends_on:
@@ -180,9 +180,7 @@ services:
   # Imports the CVElk data view and dashboard into Kibana once, then exits
   # (part of the watch profile; re-run with: docker compose run --rm kibana-setup)
   kibana-setup:
-    build:
-      context: ..
-    image: cvelk:latest
+    image: ${CVELK_IMAGE:-ghcr.io/jgamblin/cvelk:2.0}
     container_name: cvelk-kibana-setup
     profiles: ["watch"]
     depends_on:
