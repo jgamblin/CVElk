@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Compose Uses the Published Image** - The `watch` and `kibana-setup` services in `docker/docker-compose.yml` pull `ghcr.io/jgamblin/cvelk:2.0` instead of building the image from source. Set `CVELK_IMAGE` in `docker/.env` to pin a release or run a local build. `docker-compose.dev.yml` still builds from source.
+
 ## [2.0.0] - 2026-12-24
 
 First tagged release of the v2 rewrite. If you ran CVElk from `main` before this release: re-run `cvelk sync` and `cvelk setup` to pick up the new fields and dashboard panels, rename `KIBANA_PASSWORD` to `KIBANA_SYSTEM_PASSWORD` in `docker/.env` for the secure Compose stack, and note that `watch` now includes NVD enrichment by default.
